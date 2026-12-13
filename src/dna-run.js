@@ -1,0 +1,555 @@
+// DNA 蒸馏的后台 job。一次蒸馏按阶段落盘，任何一阶段失败都保留前面已完成的部分；
+// 模型不可用时退回本地统计层，不把用户卡在「全部失败」。
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { newId } from './ops.js'
+import { corpusRoot, exportsRoot, ensureDir, stamp, writeFileAtomic } from './store.js'
+import { analyzeArticle, aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
+import { distillStage, DNA_STAGES } from './dna-ai.js'
+import { localFallback } from './dna-ai.js'
+import { readCorpus, verifyQuotes } from './dna-read.js'
+import { inspectCorpusImages } from './dna-images.js'
+
+function today() {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function sourceTitle(input, index) {
+  const raw = String(input?.title || input?.name || `语料 ${index + 1}`).replace(/\.[a-z0-9]+$/i, '')
+  return raw.trim().slice(0, 120) || `语料 ${index + 1}`
+}
+
+function htmlToText(html) {
+  return String(html ?? '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h[1-6]|li|blockquote|section)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+async function htmlForSource(dnaId, sourceId) {
+  try {
+    return await readFile(join(corpusRoot(dnaId), `${sourceId}.html`), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+export class DnaRunner {
+  constructor({ store, ctx }) {
+    this.store = store
+    this.ctx = ctx
+    this.jobs = new Map()
+    this.activeId = null
+  }
+
+  async loadCorpus(dna) {
+    const analyses = []
+    const texts = {}
+    for (const source of dna.sources ?? []) {
+      let text = String(source.text ?? '')
+      if (!text) {
+        try {
+          text = await readFile(join(corpusRoot(dna.id), `${source.id}.md`), 'utf8')
+        } catch {}
+      }
+      if (!text.trim()) continue
+      texts[source.id] = text
+      const html = await htmlForSource(dna.id, source.id)
+      const analysis = analyzeArticle({ title: source.title || source.name, text, html, date: source.date })
+      analysis.id = source.id
+      source.type = analysis.type
+      source.words = analysis.words
+      source.images = analysis.images
+      source.chars = analysis.chars
+      analyses.push(analysis)
+    }
+    return { analyses, texts }
+  }
+
+  /** 早先的调用点只关心单篇统计，保留这个名字。 */
+  async loadAll(dna) {
+    return (await this.loadCorpus(dna)).analyses
+  }
+
+  /** 把读稿档案里的元数据写回语料行（相当于 _meta/），并丢掉已删除语料的档案。 */
+  applyProfiles(dna) {
+    const ids = new Set((dna.sources ?? []).map(row => row.id))
+    const profiles = {}
+    for (const [id, profile] of Object.entries(dna.profiles ?? {})) {
+      if (ids.has(id) && profile) profiles[id] = profile
+    }
+    dna.profiles = profiles
+    for (const source of dna.sources ?? []) {
+      const profile = profiles[source.id]
+      if (!profile) continue
+      source.articleType = profile.articleType || source.articleType || source.type
+      source.hookType = profile.hookType || source.hookType || ''
+      source.structurePattern = profile.structurePattern || source.structurePattern || ''
+      source.topicTags = profile.topicTags?.length ? profile.topicTags : (source.topicTags ?? [])
+      source.sourceTypes = profile.sourceTypes?.length ? profile.sourceTypes : (source.sourceTypes ?? [])
+      source.endingType = profile.endingType || source.endingType || ''
+    }
+    return profiles
+  }
+
+  /** Recompute numbers and, if the DNA is still local-only, its layer documents. */
+  async refreshAnalysis(dna) {
+    const { analyses, texts } = await this.loadCorpus(dna)
+    const agg = aggregateAnalyses(analyses)
+    const sources = dna.sources ?? []
+    const profiles = this.applyProfiles(dna)
+    const layers = buildLocalLayers(sources, analyses, agg)
+    const local = localWritingLayer(layers, agg)
+    dna.analyses = analyses
+    dna.stats = statsForClient(agg)
+    dna.evidence = verifyQuotes(Object.values(profiles).flatMap(row => row.quotes ?? []), texts)
+    const modelLayers = ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'writing']
+      .some(key => dna.layers?.[key]?.engine === 'model')
+    if (!modelLayers) {
+      for (const key of ['l1', 'l2', 'l3', 'l4', 'l5', 'l6']) {
+        dna.layers[key] = { markdown: layers[key], engine: 'local', updatedAt: stamp() }
+      }
+      dna.layers.writing = { markdown: local, engine: 'local', updatedAt: stamp(), chars: local.length }
+    }
+    dna.quality = qualityOf({
+      sources,
+      analyses,
+      agg,
+      layers: { ...(dna.layers ?? {}), writing: dna.layers?.writing ?? { markdown: local } },
+      writing: dna.layers?.writing?.markdown ?? local,
+      profiles,
+      evidence: dna.evidence,
+      images: dna.images,
+    })
+    return dna
+  }
+
+  async create({ name, account, niche, audience, language = 'zh', sources = [], model = null }) {
+    if (!String(name ?? '').trim()) throw new Error('请给这套 DNA 起一个名字')
+    if (!Array.isArray(sources) || !sources.length) throw new Error('至少导入 1 篇语料')
+    if (this.activeId) throw new Error('已有 DNA 正在蒸馏，请等它完成或先取消')
+    const id = newId('dna')
+    const dir = await ensureDir(corpusRoot(id))
+    const rows = []
+    for (let index = 0; index < sources.length; index += 1) {
+      const input = sources[index] ?? {}
+      const text = String(input.text ?? '').trim() || htmlToText(input.html)
+      if (text.length < 80) continue
+      const sourceId = newId('src')
+      const title = sourceTitle(input, index)
+      await writeFileAtomic(join(dir, `${sourceId}.md`), text)
+      if (input.html) await writeFileAtomic(join(dir, `${sourceId}.html`), String(input.html))
+      rows.push({
+        id: sourceId,
+        name: input.name || `${title}.md`,
+        title,
+        date: input.date || today(),
+        type: '',
+        articleType: '',
+        hookType: '',
+        structurePattern: '',
+        topicTags: [],
+        sourceTypes: [],
+        words: 0,
+        images: 0,
+        chars: 0,
+        hasHtml: Boolean(input.html),
+        createdAt: stamp(),
+      })
+    }
+    if (!rows.length) throw new Error('导入的内容太短，至少需要 80 个字')
+
+    const dna = {
+      id,
+      name: String(name).trim().slice(0, 80),
+      account: String(account ?? '').trim().slice(0, 60),
+      niche: String(niche ?? '').trim().slice(0, 120),
+      audience: String(audience ?? '').trim().slice(0, 160),
+      language,
+      model,
+      status: 'analyzing',
+      demo: false,
+      stale: false,
+      engine: 'local',
+      sources: rows,
+      analyses: [],
+      layers: {},
+      stats: null,
+      quality: null,
+      progress: null,
+      error: null,
+      createdAt: stamp(),
+      updatedAt: stamp(),
+    }
+    await this.refreshAnalysis(dna)
+    dna.status = 'ready'
+    await this.store.mutate('新建写作 DNA', state => {
+      state.dnAs.unshift(dna)
+      state.activeDnaId = id
+      return { id }
+    })
+    return dna
+  }
+
+  async addSources(id, inputs) {
+    const state = await this.store.read()
+    const existing = state.dnAs.find(row => row.id === id)
+    if (!existing) throw new Error('DNA 不存在')
+    if (this.activeId === id) throw new Error('正在蒸馏，暂时不能修改语料')
+    const dir = await ensureDir(corpusRoot(id))
+    const sources = Array.isArray(inputs) ? inputs : []
+    const rows = []
+    for (let index = 0; index < sources.length; index += 1) {
+      const input = sources[index] ?? {}
+      const text = String(input.text ?? '').trim() || htmlToText(input.html)
+      if (text.length < 80) continue
+      const sourceId = newId('src')
+      const title = sourceTitle(input, index)
+      await writeFileAtomic(join(dir, `${sourceId}.md`), text)
+      if (input.html) await writeFileAtomic(join(dir, `${sourceId}.html`), String(input.html))
+      rows.push({
+        id: sourceId,
+        name: input.name || `${title}.md`,
+        title,
+        date: input.date || today(),
+        type: '',
+        articleType: '',
+        hookType: '',
+        structurePattern: '',
+        topicTags: [],
+        sourceTypes: [],
+        words: 0,
+        images: 0,
+        chars: 0,
+        hasHtml: Boolean(input.html),
+        createdAt: stamp(),
+      })
+    }
+    if (!rows.length) throw new Error('导入的内容太短，至少需要 80 个字')
+    return this.store.mutate('添加 DNA 语料', draft => {
+      const dna = draft.dnAs.find(row => row.id === id)
+      dna.sources.push(...rows)
+      dna.stale = Boolean(dna.layers?.writing?.markdown)
+      dna.status = 'ready'
+      dna.progress = null
+      return { added: rows.length }
+    })
+  }
+
+  async removeSource(id, sourceId) {
+    if (this.activeId === id) throw new Error('正在蒸馏，暂时不能修改语料')
+    const result = await this.store.mutate('移除 DNA 语料', draft => {
+      const dna = draft.dnAs.find(row => row.id === id)
+      const index = dna.sources.findIndex(row => row.id === sourceId)
+      if (index < 0) throw new Error('语料不存在')
+      dna.sources.splice(index, 1)
+      dna.stale = Boolean(dna.layers?.writing?.markdown)
+      return { removed: sourceId }
+    })
+    await rm(join(corpusRoot(id), `${sourceId}.md`), { force: true })
+    await rm(join(corpusRoot(id), `${sourceId}.html`), { force: true })
+    return result
+  }
+
+  async reanalyze(id) {
+    if (this.activeId === id) throw new Error('正在蒸馏，请稍后')
+    const state = await this.store.read()
+    const dna = structuredClone(state.dnAs.find(row => row.id === id))
+    if (!dna) throw new Error('DNA 不存在')
+    await this.refreshAnalysis(dna)
+    await this.store.mutate('重算 DNA 统计', draft => {
+      const target = draft.dnAs.find(row => row.id === id)
+      target.analyses = dna.analyses
+      target.stats = dna.stats
+      target.quality = dna.quality
+      target.layers = dna.layers
+      target.sources = dna.sources
+      target.stale = false
+      target.status = 'ready'
+      return { id }
+    }, { undoable: false })
+    return dna
+  }
+
+  status(id) {
+    const job = this.jobs.get(id)
+    if (job) {
+      return {
+        id,
+        status: job.status,
+        stage: job.stage,
+        index: job.index,
+        total: job.total,
+        warnings: job.warnings,
+        error: job.error,
+        read: job.read ?? null,
+        cancelable: job.status === 'running',
+      }
+    }
+    return null
+  }
+
+  async run(id) {
+    if (this.activeId) throw new Error('已有 DNA 正在蒸馏，请等它完成或先取消')
+    const state = await this.store.read()
+    const dna = state.dnAs.find(row => row.id === id)
+    if (!dna) throw new Error('DNA 不存在')
+    if (!(dna.sources ?? []).length) throw new Error('还没有语料，无法蒸馏')
+    const job = {
+      id,
+      status: 'running',
+      stage: null,
+      index: 0,
+      total: DNA_STAGES.length,
+      warnings: [],
+      error: null,
+      controller: new AbortController(),
+      startedAt: stamp(),
+    }
+    this.jobs.set(id, job)
+    this.activeId = id
+    void this.execute(dna, job).catch(async error => {
+      job.status = 'failed'
+      job.error = error.message
+      try {
+        await store.mutate('蒸馏失败', state => {
+          const target = state.dnAs.find(row => row.id === id)
+          if (target) {
+            target.status = 'error'
+            target.error = error.message
+            target.progress = { stage: 'error', index: job.index, total: job.total, failedAt: stamp() }
+          }
+        }, { undoable: false })
+      } catch {}
+    }).finally(() => {
+      this.activeId = null
+    })
+    return this.status(id)
+  }
+
+  async execute(dna, job) {
+    const store = this.store
+    const progress = patch => store.mutate('更新 DNA 进度', state => {
+      const target = state.dnAs.find(row => row.id === dna.id)
+      if (!target) return null
+      Object.assign(target, patch)
+      return null
+    }, { undoable: false })
+
+    await progress({ status: 'running', error: null, progress: { stage: 'starting', index: 0, total: job.total, startedAt: job.startedAt } })
+    const working = structuredClone(dna)
+    let modelEngine = false
+
+    for (let index = 0; index < DNA_STAGES.length; index += 1) {
+      if (job.controller.signal.aborted) {
+        job.status = 'cancelled'
+        await progress({ layers: working.layers, status: 'ready', progress: { stage: 'cancelled', index, total: job.total } })
+        return
+      }
+      const stage = DNA_STAGES[index]
+      job.stage = stage.key
+      job.index = index
+      await progress({
+        progress: { stage: stage.key, label: stage.label, index, total: job.total, startedAt: stamp() },
+      })
+      if (stage.key === 'read') {
+        // 先把每篇读一遍：产物是档案 + 元数据 + 原文证据 + 配图判断。
+        // 这一步失败不会让整轮蒸馏失败，五层会退回「节选 + 本地统计」。
+        try {
+          const { analyses, texts } = await this.loadCorpus(working)
+          working.analyses = analyses
+          const existing = working.profiles ?? {}
+          const { profiles, warnings } = await readCorpus(this.ctx, {
+            dna: working,
+            sources: working.sources ?? [],
+            texts,
+            analyses,
+            existing,
+            signal: job.controller.signal,
+            onProgress: async ({ profile, done, total, error, cached, source }) => {
+              if (profile?.sourceId) working.profiles = { ...(working.profiles ?? {}), [profile.sourceId]: profile }
+              if (error) job.warnings.push({ stage: 'read', message: `《${source?.title || source?.name || ''}》${error.message}` })
+              job.read = { done, total, cached: Boolean(cached) }
+              await progress({
+                progress: {
+                  stage: 'read',
+                  label: `读稿 ${done}/${total}`,
+                  index: done,
+                  total,
+                  stageIndex: index,
+                  stageTotal: job.total,
+                  startedAt: job.startedAt,
+                },
+              })
+            },
+          })
+          working.profiles = profiles
+          job.warnings.push(...warnings.map(row => ({ stage: 'read', message: `《${row.title || row.sourceId}》${row.message}` })))
+          working.evidence = verifyQuotes(Object.values(profiles).flatMap(row => row.quotes ?? []), texts)
+          this.applyProfiles(working)
+          const read = Object.keys(profiles).length
+          if (!read) job.warnings.push({ stage: 'read', message: '读稿没有成功任何一篇，五层将退回节选模式' })
+          modelEngine = modelEngine || read > 0
+
+          // 配图抽样：最多 8 篇，每篇 3 张。失败只记 warning。
+          const sampled = (working.sources ?? []).filter(row => (row.images ?? 0) > 0 || row.hasHtml).length
+          if (sampled) {
+            await progress({
+              progress: { stage: 'read', label: `查看配图 0/${Math.min(8, sampled)}`, index: 0, total: Math.min(8, sampled), stageIndex: index, stageTotal: job.total, startedAt: job.startedAt },
+            })
+            try {
+              const images = await inspectCorpusImages(this.ctx, {
+                dna: working,
+                sources: working.sources ?? [],
+                texts,
+                htmlFor: sourceId => htmlForSource(working.id, sourceId),
+                signal: job.controller.signal,
+                onProgress: async ({ done, total }) => {
+                  await progress({
+                    progress: { stage: 'read', label: `查看配图 ${done}/${total}`, index: done, total, stageIndex: index, stageTotal: job.total, startedAt: job.startedAt },
+                  })
+                },
+              })
+              if (images.articles) {
+                working.images = images
+                for (const row of images.warnings ?? []) job.warnings.push({ stage: 'image', message: `《${row.title || row.sourceId}》${row.message}` })
+              }
+            } catch (error) {
+              job.warnings.push({ stage: 'image', message: error.message })
+            }
+          }
+
+          await progress({
+            layers: working.layers,
+            profiles: working.profiles,
+            evidence: working.evidence,
+            images: working.images ?? null,
+            sources: working.sources,
+            status: 'running',
+            progress: { stage: 'read', label: `读稿完成 ${read}/${(working.sources ?? []).length} 篇`, index: index + 1, total: job.total, startedAt: job.startedAt },
+          })
+        } catch (error) {
+          if (job.controller.signal.aborted) {
+            job.status = 'cancelled'
+            await progress({ status: 'ready', progress: { stage: 'cancelled', index, total: job.total } })
+            return
+          }
+          job.warnings.push({ stage: 'read', message: error.message })
+          await progress({
+            progress: { stage: 'read', label: '读稿失败，退回节选模式', index: index + 1, total: job.total, startedAt: job.startedAt },
+          })
+        }
+        continue
+      }
+      try {
+        const result = await distillStage(this.ctx, working, stage.key, { signal: job.controller.signal })
+        const updatedAt = stamp()
+        if (stage.key === 'l3l5') {
+          const parts = result.parts ?? {}
+          for (const key of ['l3', 'l4', 'l5']) {
+            if (parts[key]) working.layers[key] = { markdown: parts[key], engine: 'model', model: result.model, updatedAt }
+          }
+        } else if (stage.key === 'writing') {
+          let markdown = result.markdown
+          if (markdown.length > 4000) {
+            const cut = markdown.slice(0, 4000)
+            const lastBreak = cut.lastIndexOf('\n\n')
+            markdown = (lastBreak > 2600 ? cut.slice(0, lastBreak) : cut) + '\n\n（已按 4000 字上限截取，可重新整合）'
+          }
+          working.layers.writing = { markdown, engine: 'model', model: result.model, updatedAt, chars: markdown.length }
+        } else {
+          working.layers[stage.key] = { markdown: result.markdown, engine: 'model', model: result.model, updatedAt }
+        }
+        modelEngine = true
+        await progress({
+          layers: working.layers,
+          status: 'running',
+          progress: { stage: stage.key, label: stage.label, index: index + 1, total: job.total, startedAt: job.startedAt, model: result.model },
+        })
+      } catch (error) {
+        if (job.controller.signal.aborted) {
+          job.status = 'cancelled'
+          await progress({ layers: working.layers, status: 'ready', progress: { stage: 'cancelled', index, total: job.total } })
+          return
+        }
+        job.warnings.push({ stage: stage.key, message: error.message })
+        // Keep whatever the local layer already says, and move on. A failed L1
+        // should not prevent L6 or the final integration from running.
+        const fallback = localFallback(working)
+        if (stage.key === 'l3l5') {
+          for (const key of ['l3', 'l4', 'l5']) working.layers[key] = { markdown: fallback[key].markdown, engine: 'local', updatedAt: stamp() }
+        } else {
+          working.layers[stage.key] = { ...fallback[stage.key], updatedAt: stamp() }
+        }
+        if (fallback.writing?.markdown) working.layers.writing = { ...fallback.writing, updatedAt: stamp() }
+        await progress({
+          layers: working.layers,
+          progress: { stage: stage.key, label: `${stage.label}（已降级为本地统计）`, index: index + 1, total: job.total, startedAt: job.startedAt },
+        })
+      }
+    }
+
+    working.engine = modelEngine ? 'model' : 'local'
+    working.readAt = stamp()
+    working.status = 'ready'
+    working.stale = false
+    working.completedAt = stamp()
+    working.progress = { stage: 'done', index: job.total, total: job.total, finishedAt: stamp() }
+    working.error = job.warnings.length ? job.warnings.map(row => `${row.stage}: ${row.message}`).join('；') : null
+    await this.refreshAnalysis(working)
+    await store.mutate('完成写作 DNA 蒸馏', state => {
+      const index = state.dnAs.findIndex(row => row.id === working.id)
+      if (index >= 0) {
+        state.dnAs[index] = working
+        if (!state.activeDnaId) state.activeDnaId = working.id
+      }
+      return { id: working.id }
+    }, { undoable: false })
+    job.status = 'done'
+    job.stage = 'done'
+    job.index = job.total
+  }
+
+  async cancel(id) {
+    const job = this.jobs.get(id)
+    if (!job) return false
+    job.controller.abort()
+    job.status = 'cancelled'
+    return true
+  }
+
+  async remove(id) {
+    const job = this.jobs.get(id)
+    if (job) {
+      job.controller.abort()
+      this.jobs.delete(id)
+    }
+    await this.store.mutate('删除写作 DNA', draft => {
+      const index = draft.dnAs.findIndex(row => row.id === id)
+      if (index >= 0) draft.dnAs.splice(index, 1)
+      if (draft.activeDnaId === id) draft.activeDnaId = draft.dnAs[0]?.id ?? null
+      for (const article of draft.articles) if (article.dnaId === id) article.dnaId = null
+      return { id }
+    })
+    await rm(corpusRoot(id), { recursive: true, force: true })
+    return true
+  }
+
+  async saveArtifacts(dna) {
+    const dir = join(exportsRoot(), dna.id)
+    await mkdir(dir, { recursive: true })
+    return dir
+  }
+}
+
+export { htmlToText }
