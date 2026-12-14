@@ -1,9 +1,10 @@
 // 选题页：每天从热搜里挑一轮，挑出来的题带着「为什么现在值得写」。
-// 这个页面只回答一个问题——今天写哪个——所以除了雷达和选题池，什么都不放。
 import React from 'react'
 import { dispatchOps, loadSettings, openArticle, radarLatest, runDiscovery, saveSettings, setDesk, toast, useDesk } from './desk.js'
 import { Empty, Field, Heat, Icon, Modal, StatusPill } from './ui.jsx'
-import { SourceLine, SourcePicker } from './sources.jsx'
+import { Board } from './board.jsx'
+import { resolveSources } from '../src/sources.js'
+import { SourcePicker } from './sources.jsx'
 import { formatDate } from './format.js'
 import { DIRECTIONS, directionOf, normalizeDirection } from '../src/directions.js'
 
@@ -90,7 +91,7 @@ function ScanStage({ scan }) {
   )
 }
 
-function ReadyStage({ result, direction, taken, onTake, onScan, onTakeAll }) {
+function ReadyStage({ result, direction, taken, busy, onOpen, onBegin, onScan, onTakeAll }) {
   const rows = result.topics ?? []
   const left = rows.filter(row => !taken.has(row.title)).length
   const banks = (result.hotlist?.reports ?? []).filter(row => row.ok && row.count)
@@ -110,36 +111,94 @@ function ReadyStage({ result, direction, taken, onTake, onScan, onTakeAll }) {
         </div>
         <div className="gz-brief-actions">
           <button type="button" className="gz-btn is-small" onClick={onScan}><Icon name="refresh" size={14} />重扫</button>
-          {left ? <button type="button" className="gz-btn is-small is-primary" onClick={onTakeAll}>收下全部 {left} 条</button> : null}
+          {left ? <button type="button" className="gz-btn is-small" onClick={onTakeAll}>先收进选题池</button> : null}
         </div>
       </div>
       <div className="gz-picks">
         {rows.map(row => {
           const takenNow = taken.has(row.title)
+          const busyNow = busy === row.title
           return (
             <article className={`gz-pick${takenNow ? ' is-taken' : ''}`} key={row.title}>
-              <div className="gz-pick-top">
-                {row.hot ? <span className="gz-pick-hot">{row.hot}</span> : <span className="gz-pick-hot is-quiet">{direction.label}</span>}
-                <Heat value={row.heat} readOnly />
+              {/* 整块可点：点题就是看完整判断，不让人为了看理由先点进一个按钮 */}
+              <div
+                className="gz-pick-body"
+                role="button"
+                tabIndex={0}
+                aria-label={`看「${row.title}」的完整判断`}
+                onClick={() => onOpen(row)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onOpen(row)
+                  }
+                }}
+              >
+                <div className="gz-pick-top">
+                  {row.hot ? <span className="gz-pick-hot">{row.hot}</span> : <span className="gz-pick-hot is-quiet">{direction.label}</span>}
+                  <Heat value={row.heat} readOnly />
+                </div>
+                <h3>{row.title}</h3>
+                {row.why ? <p className="gz-pick-why">{row.why}</p> : null}
               </div>
-              <h3>{row.title}</h3>
-              {row.why ? <p className="gz-pick-why">{row.why}</p> : null}
               <div className="gz-pick-foot">
                 <span className="gz-pick-who">{row.audience || `写给 ${direction.label} 的读者`}</span>
-                <button
-                  type="button"
-                  className={`gz-take${takenNow ? ' is-done' : ''}`}
-                  onClick={() => onTake(row)}
-                  disabled={takenNow}
-                >
-                  {takenNow ? <><Icon name="check" size={13} />已收下</> : '收下'}
-                </button>
+                {takenNow ? (
+                  <span className="gz-take is-done"><Icon name="check" size={13} />已在池里</span>
+                ) : (
+                  <button type="button" className="gz-take is-go" onClick={() => onBegin(row)} disabled={busyNow}>
+                    {busyNow ? '建稿中…' : <>开始创作<Icon name="write" size={12} /></>}
+                  </button>
+                )}
               </div>
             </article>
           )
         })}
       </div>
     </div>
+  )
+}
+
+/**
+ * 卡片的详情：把一条候选的全部判断摊开——为什么现在写、准备怎么写、写给谁。
+ * 点「开始创作」就直接进稿纸，不再绕回选题池。
+ */
+function PickDetail({ row, direction, busy, onClose, onBegin, onCollect }) {
+  const fields = [
+    { key: 'why', label: '为什么现在值得写', value: row.why },
+    { key: 'angle', label: '准备怎么写', value: row.angle },
+    { key: 'audience', label: '写给谁', value: row.audience || `写给 ${direction.label} 的读者` },
+  ].filter(item => item.value)
+  return (
+    <Modal
+      title={row.hot ? `#${row.hot}` : direction.label}
+      subtitle={`${direction.label} · 热度 ${row.heat}/5${row.source ? ` · 来自 ${row.source}` : ''}`}
+      onClose={onClose}
+      width={580}
+      footer={(
+        <>
+          <button type="button" className="gz-linkbtn" onClick={() => onCollect(row)} disabled={busy}>先收进选题池</button>
+          <button type="button" className="gz-btn is-primary" onClick={() => onBegin(row)} disabled={busy}>
+            <Icon name="write" size={14} />{busy ? '建稿中…' : '开始创作'}
+          </button>
+        </>
+      )}
+    >
+      <div className="gz-detail">
+        <h3 className="gz-detail-title">{row.title}</h3>
+        {fields.map(item => (
+          <div className="gz-detail-field" key={item.key}>
+            <span>{item.label}</span>
+            <p>{item.value}</p>
+          </div>
+        ))}
+        {row.keywords?.length ? (
+          <div className="gz-detail-tags">
+            {row.keywords.map(word => <em key={word}>{word}</em>)}
+          </div>
+        ) : null}
+      </div>
+    </Modal>
   )
 }
 
@@ -181,7 +240,7 @@ function ErrorStage({ message, onScan }) {
   )
 }
 
-/** 一轮发现的候选：点「收下」才写进选题池，其余丢掉。 */
+/** 一轮发现的候选：点「开始创作」直接建稿，点「先收进选题池」就先存着。 */
 function acceptIdea(row) {
   return {
     type: 'idea.add',
@@ -312,8 +371,13 @@ export function IdeasPage() {
   const [result, setResult] = React.useState(null)
   const [scan, setScan] = React.useState(null)
   const [taken, setTaken] = React.useState(() => new Set())
+  // 点开的候选详情；busy 是正在建稿的那一条的标题
+  const [detail, setDetail] = React.useState(null)
+  const [busy, setBusy] = React.useState('')
   const [overview, setOverview] = React.useState([])
   const [probing, setProbing] = React.useState(true)
+  const [browse, setBrowse] = React.useState(false)
+  const sources = resolveSources(settings?.discovery?.sources)
   const [srcOpen, setSrcOpen] = React.useState(false)
   // 热源在弹窗里改，点「保存」才落盘：不然改个源名每敲一个字都在存设置。
   const [srcDraft, setSrcDraft] = React.useState(null)
@@ -386,7 +450,7 @@ export function IdeasPage() {
       if (!alive.current || token !== seq.current) return
       setResult(done)
       setOverview(done.directions ?? [])
-      // 扫完还留着上一轮的「已收下」状态没意义，清掉。
+      // 扫完还留着上一轮的「已在池里」状态没意义，清掉。
       setTaken(new Set())
     } catch (error) {
       if (alive.current && token === seq.current) {
@@ -434,10 +498,43 @@ export function IdeasPage() {
 
   const take = async row => {
     try {
-      await dispatchOps([acceptIdea(row)], { label: '收下热搜选题' })
+      await dispatchOps([acceptIdea(row)], { label: '收进选题池' })
       setTaken(current => new Set(current).add(row.title))
+      setDetail(null)
+      toast('已收进选题池')
     } catch (error) {
       toast(error.message, 'error')
+    }
+  }
+
+  /**
+   * 开始创作：记下选题、建好草稿、直接跳进写作页。
+   * 这是一步操作而不是两步——点完就该看到稿纸，不该先回池子里再找一遍。
+   */
+  const begin = async row => {
+    if (busy) return
+    setBusy(row.title)
+    try {
+      // 宿主是链接过来的目录，改了 src/ 要等 profile 重组才重新加载。那次重组没发生之前，
+      // 它不认 idea.begin —— 这时候退回到「先记选题，再转文章」两条老操作，
+      // 让这一次点击也能真的开始写，而不是弹一个看不懂的错。
+      const receipt = await dispatchOps([{ ...acceptIdea(row), type: 'idea.begin' }], { label: '开始创作' })
+        .then(rows => rows.find(item => item.type === 'idea.begin'))
+        .catch(async error => {
+          if (!/未知操作/.test(error.message ?? '')) throw error
+          const [added] = await dispatchOps([acceptIdea(row)], { label: '开始创作' })
+          if (!added?.id) throw error
+          const rows = await dispatchOps([{ type: 'idea.toArticle', id: added.id }], { label: '开始创作' })
+          return rows.find(item => item.type === 'idea.toArticle')
+        })
+      setTaken(current => new Set(current).add(row.title))
+      setDetail(null)
+      if (receipt?.id) openArticle(receipt.id)
+      else toast('草稿已经建好了，去「写作」里找这一篇')
+    } catch (error) {
+      toast(error.message, 'error')
+    } finally {
+      setBusy('')
     }
   }
 
@@ -445,13 +542,13 @@ export function IdeasPage() {
     const rest = (result?.topics ?? []).filter(row => !taken.has(row.title))
     if (!rest.length) return
     try {
-      await dispatchOps(rest.map(acceptIdea), { label: `收下 ${rest.length} 个热搜选题` })
+      await dispatchOps(rest.map(acceptIdea), { label: `收进选题池 ${rest.length} 条` })
       setTaken(current => {
         const next = new Set(current)
         for (const row of rest) next.add(row.title)
         return next
       })
-      toast(`已收下 ${rest.length} 条`)
+      toast(`已收进选题池 ${rest.length} 条`)
     } catch (error) {
       toast(error.message, 'error')
     }
@@ -483,50 +580,87 @@ export function IdeasPage() {
         <div>
           <span className="gz-eyebrow">{todayEyebrow()}</span>
           <h1>今天写什么</h1>
-          <p>每天从热搜里挑一轮。挑出来的题，都带着一句为什么现在值得写。</p>
+          <p>从今日热搜里选一个角度，看看为什么值得写。</p>
         </div>
+        <svg className="gz-manuscript" viewBox="0 0 230 108" fill="none" aria-hidden="true">
+          <ellipse cx="120" cy="93" rx="92" ry="6" fill="currentColor" opacity=".07" />
+          <g strokeLinejoin="round" strokeLinecap="round">
+            <path d="M35 78 82 12l91 14-37 72Z" fill="#cfddff" stroke="#93b1f6" />
+            <path d="M46 91 69 23l99-16-18 77Z" fill="white" stroke="currentColor" strokeWidth="1.5" />
+            <path d="m81 34 39-6" stroke="currentColor" strokeWidth="5" />
+            <path d="m78 45 68-10M74 54l69-9M71 63l30-4" stroke="#b6cafa" strokeWidth="3" />
+            <path d="M65 78q37-22 23-9t10 0q5-3 1 2l18-6" stroke="currentColor" strokeWidth="1.7" />
+            <g transform="translate(117 65) rotate(-30)">
+              <path d="M0 0 17-8l10 8-10 8Z" fill="#ffcc73" stroke="#885418" />
+              <path d="M0 0h12" stroke="#885418" />
+              <rect x="20" y="-8" width="78" height="16" rx="7" fill="currentColor" />
+              <path d="M24-8V8M68-8V8" stroke="#142e73" strokeWidth="4" />
+              <path d="M75-4h17" stroke="white" strokeWidth="2" />
+            </g>
+            <path d="M38 27v16m-8-8h16m136 35v12m-6-6h12" stroke="currentColor" strokeWidth="2" />
+          </g>
+        </svg>
       </header>
 
-      <div className="gz-dirs-bar">
-        <nav className="gz-dirs" aria-label="热点方向">
-          {DIRECTIONS.map(row => {
-            const cached = overview.find(item => item.direction === row.id)
-            return (
-              <button
-                key={row.id}
-                type="button"
-                className={dir === row.id ? 'is-on' : ''}
-                aria-pressed={dir === row.id}
-                onClick={() => pickDir(row.id)}
-              >
-                {row.label}
-                {cached?.count ? <i title="今天扫过" /> : null}
-              </button>
-            )
-          })}
-        </nav>
-        <SourceLine
-          sources={settings?.discovery?.sources}
-          onOpen={() => { setSrcDraft(settings?.discovery?.sources ?? null); setSrcOpen(true) }}
-        />
+      <div className="gz-board-switch">
+        <div className="gz-tabs" role="group" aria-label="浏览方式">
+          <button type="button" aria-pressed={!browse} className={!browse ? 'is-on' : ''} onClick={() => setBrowse(false)}>智能推荐</button>
+          <button type="button" aria-pressed={browse} className={browse ? 'is-on' : ''} onClick={() => setBrowse(true)}>分榜浏览</button>
+        </div>
+        <button type="button" className="gz-linkbtn" onClick={() => { setSrcDraft(settings?.discovery?.sources ?? null); setSrcOpen(true) }}>
+          <Icon name="settings" size={14} />管理热源 · {sources.length}
+        </button>
       </div>
+      {browse ? (
+        <Board key={JSON.stringify(settings?.discovery?.sources)} sources={sources} ideas={ideas} onTake={take} />
+      ) : <>
+        <div className="gz-dirs-bar">
+          <nav className="gz-dirs" aria-label="热点方向">
+            {DIRECTIONS.map(row => {
+              const cached = overview.find(item => item.direction === row.id)
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  className={dir === row.id ? 'is-on' : ''}
+                  aria-pressed={dir === row.id}
+                  onClick={() => pickDir(row.id)}
+                >
+                  {row.label}
+                  {cached?.count ? <i title="今天扫过" /> : null}
+                </button>
+              )
+            })}
+          </nav>
+        </div>
 
-      <section className="gz-radar" aria-live="polite">
-        {scanning ? <ScanStage scan={scan} /> : null}
-        {!scanning && list.length ? (
-          <ReadyStage result={result} direction={direction} taken={taken} onTake={take} onScan={() => startScan(dir)} onTakeAll={takeAll} />
-        ) : null}
-        {!scanning && !list.length && failed ? <ErrorStage message={result.error} onScan={() => startScan(dir)} /> : null}
-        {!scanning && !list.length && !failed ? (
-          <IdleStage
-            direction={direction}
-            customEmpty={customEmpty}
-            scanning={probing}
-            tried={tried.current.has(dir)}
-            onScan={() => startScan(dir)}
-          />
-        ) : null}
-      </section>
+        <section className="gz-radar" aria-live="polite">
+          {scanning ? <ScanStage scan={scan} /> : null}
+          {!scanning && list.length ? (
+            <ReadyStage
+              result={result}
+              direction={direction}
+              taken={taken}
+              busy={busy}
+              onOpen={row => setDetail(row)}
+              onBegin={begin}
+              onScan={() => startScan(dir)}
+              onTakeAll={takeAll}
+            />
+          ) : null}
+          {!scanning && !list.length && failed ? <ErrorStage message={result.error} onScan={() => startScan(dir)} /> : null}
+          {!scanning && !list.length && !failed ? (
+            <IdleStage
+              direction={direction}
+              customEmpty={customEmpty}
+              scanning={probing}
+              tried={tried.current.has(dir)}
+              onScan={() => startScan(dir)}
+            />
+          ) : null}
+        </section>
+
+      </>}
 
       <section className="gz-panel gz-pool">
         <div className="gz-panel-head">
@@ -563,6 +697,16 @@ export function IdeasPage() {
         )}
       </section>
 
+      {detail ? (
+        <PickDetail
+          row={detail}
+          direction={direction}
+          busy={busy === detail.title}
+          onClose={() => setDetail(null)}
+          onBegin={begin}
+          onCollect={row => take(row)}
+        />
+      ) : null}
       {srcOpen ? (
         <Modal
           title="热源"

@@ -184,6 +184,9 @@ test('已经跑过一轮的方向，同一天不再自动跑', async () => {
   const store = { read: async () => ({ profile: {}, ideas: [], dnAs: [] }) }
   const radar = new Radar({ ctx, store, settings, fetchText: hotFetch })
   await radar.run({ direction: 'health', source: 'auto' })
+  // run() 记的是真实时间；这里的断言写死在 12 月 13 日，跨过零点就会假失败，
+  // 所以把 lastAt 换成同一天的可控值——测的是「同一天不再跑」，不是「今天几号」。
+  radar.states.get('health').lastAt = new Date(at(13, 1)).toISOString()
   assert.equal(await radar.tick(at(13, 20)), null)
   assert.equal(started.length, 1)
   assert.ok(await radar.tick(at(14, 8)))

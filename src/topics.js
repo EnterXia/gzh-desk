@@ -284,20 +284,25 @@ export async function discoverTopics(ctx, { state, discovery, count = 6, signal,
     discovery: settingsDiscovery,
     count,
   })
-  const { text, model } = await callModel(ctx, {
+  // 这一路多半跑在官方 DeepSeek 模型上：json=true 会带上 emit_json 工具，
+  // 适配器还会按 purpose 给请求补 response_format，两层一起把关，别只靠提示词。
+  const { text, json, model } = await callModel(ctx, {
     role: 'topics',
     system,
     user,
     maxTokens: 5200,
     signal,
     light: false,
+    json: true,
     sessionId: 'dsh-gzh-desk-topics',
   })
-  let data = null
-  try {
-    data = extractJson(text)
-  } catch {
-    data = null
+  let data = json
+  if (!data) {
+    try {
+      data = extractJson(text, { repair: false })
+    } catch {
+      data = null
+    }
   }
   const raw = normalizeTopics(data ?? { topics: [] }, { limit: count, existing: ideas })
   let partial = false

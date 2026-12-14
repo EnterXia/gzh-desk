@@ -74,10 +74,58 @@ function patchArticle(article, patch) {
   return next
 }
 
+// ---------- 助手结果留在文章上 ----------
+// 生成过的结构、标题、摘要、初稿都存一份：下次打开文章直接看到上一次的结果，
+// 想换一版再点「重新生成」，不再是一点就重跑一次模型。
+export const ASSIST_TASKS = ['outline', 'title', 'digest', 'draft']
+const ASSIST_DATA_MAX = 24_000
+const ASSIST_TEXT_MAX = 60_000
+
+function buildAssist(op) {
+  const task = String(op.task ?? '')
+  if (!ASSIST_TASKS.includes(task)) throw invalid(`不支持的助手任务：${task}`)
+  if (!op.entry) return null
+  const data = op.entry.data && typeof op.entry.data === 'object' && !Array.isArray(op.entry.data) ? op.entry.data : null
+  const text = clampText(op.entry.text, ASSIST_TEXT_MAX)
+  if (!data && !text.trim()) return null
+  const packed = data ? JSON.stringify(data) : ''
+  return {
+    at: timestamp(),
+    engine: op.entry.engine === 'local' ? 'local' : 'model',
+    model: clampText(op.entry.model, 60),
+    warning: clampText(op.entry.warning, 240),
+    // 坏掉的或超大的结构化结果宁可丢，也不要撑爆 state.json。
+    data: packed && packed.length <= ASSIST_DATA_MAX ? data : null,
+    text,
+  }
+}
+
 /**
  * Apply a batch of ops to a cloned state. Returns receipts plus the ids that
  * were created so the client can navigate to them.
  */
+/** 选题的字段清洗只写一遍：新增、开始创作都从这里过，两边不会长歪。 */
+function buildIdea(input, now) {
+  const title = clampText(input?.title, 120).trim()
+  if (!title) throw invalid('选题标题不能为空')
+  return {
+    id: newId('idea'),
+    title,
+    angle: clampText(input?.angle, 240),
+    audience: clampText(input?.audience, 80),
+    keywords: Array.isArray(input?.keywords)
+      ? input.keywords.map(word => clampText(word, 16).trim()).filter(Boolean).slice(0, 6)
+      : [],
+    heat: Math.min(5, Math.max(1, Number(input?.heat) || 3)),
+    hot: clampText(input?.hot, 24).trim(),
+    status: IDEA_STATUS.includes(input?.status) ? input.status : 'open',
+    source: clampText(input?.source, 40),
+    why: clampText(input?.why, 240),
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
 export function applyOps(state, ops, now = timestamp()) {
   if (!Array.isArray(ops)) throw invalid('ops 必须是数组')
   const receipts = []
@@ -92,6 +140,9 @@ export function applyOps(state, ops, now = timestamp()) {
       }
       case 'article.update': {
         const article = articleById(state, op.id)
+        if (op.expectedUpdatedAt != null && op.expectedUpdatedAt !== article.updatedAt) {
+          throw invalid('文章已修改，未覆盖新内容，请重新成文')
+        }
         const before = article.updatedAt
         Object.assign(article, patchArticle(article, op.patch ?? {}), { updatedAt: now })
         receipts.push({ type: 'article.update', id: article.id, article, before })
@@ -135,25 +186,19 @@ export function applyOps(state, ops, now = timestamp()) {
         receipts.push({ type: 'article.cover', id: article.id, article })
         break
       }
+      case 'article.assist': {
+        const article = articleById(state, op.id)
+        const entry = buildAssist(op)
+        const assist = { ...(article.assist ?? {}) }
+        if (entry) assist[op.task] = entry
+        else delete assist[op.task]
+        // 不动 updatedAt：正文没变，改的只是助手这次留下的结果。
+        article.assist = assist
+        receipts.push({ type: 'article.assist', id: article.id, article, task: op.task })
+        break
+      }
       case 'idea.add': {
-        const title = clampText(op.idea?.title, 120).trim()
-        if (!title) throw invalid('选题标题不能为空')
-        const idea = {
-          id: newId('idea'),
-          title,
-          angle: clampText(op.idea?.angle, 240),
-          audience: clampText(op.idea?.audience, 80),
-          keywords: Array.isArray(op.idea?.keywords)
-            ? op.idea.keywords.map(word => clampText(word, 16).trim()).filter(Boolean).slice(0, 6)
-            : [],
-          heat: Math.min(5, Math.max(1, Number(op.idea?.heat) || 3)),
-          hot: clampText(op.idea?.hot, 24).trim(),
-          status: IDEA_STATUS.includes(op.idea?.status) ? op.idea.status : 'open',
-          source: clampText(op.idea?.source, 40),
-          why: clampText(op.idea?.why, 240),
-          createdAt: now,
-          updatedAt: now,
-        }
+        const idea = buildIdea(op.idea, now)
         state.ideas.unshift(idea)
         receipts.push({ type: 'idea.add', id: idea.id, idea })
         break
@@ -197,6 +242,21 @@ export function applyOps(state, ops, now = timestamp()) {
         idea.status = 'used'
         idea.updatedAt = now
         receipts.push({ type: 'idea.toArticle', id: article.id, article, idea })
+        break
+      }
+      case 'idea.begin': {
+        // 记下选题和建好草稿是同一件事：点「开始创作」的人下一眼就想看到空白稿纸，
+        // 不是先回选题池里再找一遍。分成两步还会多留一条撤销记录。
+        const idea = { ...buildIdea(op.idea, now), status: 'used' }
+        state.ideas.unshift(idea)
+        const article = makeArticle({
+          title: idea.title,
+          digest: idea.angle,
+          tags: idea.keywords,
+          status: 'drafting',
+        }, state.profile, now)
+        state.articles.unshift(article)
+        receipts.push({ type: 'idea.begin', id: article.id, article, idea })
         break
       }
       case 'asset.add': {
@@ -278,10 +338,12 @@ export function opLabel(ops) {
     'article.schedule': '安排发布',
     'article.unschedule': '取消排期',
     'article.cover': '更换封面',
+    'article.assist': '保存助手结果',
     'idea.add': '新增选题',
     'idea.update': '修改选题',
     'idea.delete': '删除选题',
     'idea.toArticle': '选题转文章',
+    'idea.begin': '开始创作',
     'asset.add': '添加素材',
     'asset.delete': '删除素材',
     'profile.update': '更新公众号资料',

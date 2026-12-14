@@ -1,17 +1,19 @@
+import { articleDna, hasStyle } from '../shared/writing-style.js'
+import { editorialJobs, prepareJob, validateReport } from './editorial.js'
 // 公众号工作台 host 半片：/gzh-desk/* 接口、文件服务、模型调用和 DNA 蒸馏。
 import { createReadStream } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { callModel, configureModels, defaultSelection, extractJson, fallbackDigest, fallbackOutline, fallbackTitle, modelInfo, modelOverrides, modelStatusSnapshot, resetModelStatus, writingPrompts } from './ai.js'
+import { dnaBlock, callModel, configureModels, defaultSelection, extractJson, fallbackDigest, fallbackOutline, fallbackTitle, JSON_PURPOSE, modelInfo, modelOverrides, modelStatusSnapshot, resetModelStatus, writingPrompts } from './ai.js'
 import { exportArticle, exportDna, resolveExportDir, articleHtml } from './export.js'
 import { applyOps, newId, opLabel } from './ops.js'
 import { publicSettings, resolveAllRoles, resolveModelLabel } from './settings-public.js'
 import { Settings } from './settings.js'
 import { Radar } from './radar.js'
 import { DIRECTIONS, normalizeDirection } from './directions.js'
-import { SOURCE_PRESETS, directionTerms, fetchHotlist, normalizeSource, resolveSources } from './sources.js'
+import { SOURCE_PRESETS, directionTerms, fetchHotlist, normalizeSource, readBoard, resolveSources } from './sources.js'
 import { DnaRunner } from './dna-run.js'
 import { ensureDir, pluginHome, Store } from './store.js'
 
@@ -228,6 +230,16 @@ async function route(ctx, store, settings, dna, radar, req, res) {
       const direction = normalizeDirection(url.searchParams.get('direction') || saved.discovery?.direction)
       return json(res, 200, { ...radar.snapshot(direction), directions: radar.overview() })
     }
+    if (path === 'topics/board') {
+      const saved = await settings.get()
+      try {
+        const data = await readBoard(saved.discovery?.sources, url.searchParams.get('id'))
+        if (!data) return json(res, 404, { error: '该榜单未启用，请调整热源' })
+        return json(res, 200, data)
+      } catch (error) {
+        return json(res, 502, { error: '榜单读取失败，' + (error.message || '请稍后重试') })
+      }
+    }
     if (path === 'topics/sources') {
       const current = await settings.get()
       const saved = current.discovery?.sources ?? {}
@@ -354,7 +366,8 @@ async function route(ctx, store, settings, dna, radar, req, res) {
     }
     case 'dna/run': {
       if (!modelInfo(ctx, 'dna')) return json(res, 400, { error: '「DNA 蒸馏」还没有可用模型，请先在设置的模型分区里选择。' })
-      const status = await dna.run(String(body.id || ''))
+      const stages = Array.isArray(body?.stages) ? body.stages.map(String) : null
+      const status = await dna.run(String(body.id || ''), { stages })
       return json(res, 200, { status })
     }
     case 'dna/cancel': {
@@ -400,7 +413,7 @@ async function route(ctx, store, settings, dna, radar, req, res) {
       return json(res, 200, { ok: true })
     }
     case 'chat': {
-      return json(res, 200, await chatTurn(ctx, store, body))
+      return json(res, 200, await chatTurn(ctx, store, body, settings))
     }
     case 'topics/sources/probe': {
       // 试抓：草稿直接试，不用先存设置；也可以按 id 试已经存过的源。
@@ -451,20 +464,67 @@ function stateCanUndo(store) {
   return store.undoStack.length > 0
 }
 
-async function chatTurn(ctx, store, body) {
+// 模型偶尔把「写作方案」当散文写。这句追加在 user 末尾再要一次，比一次就退回本地结构划算。
+const JSON_RETRY = '\n\n<retry>上一次你没有只输出 JSON，被系统判为失败。这一次只输出一个 JSON 对象：第一个字符是 {，不要任何解释、前言或代码块标记。</retry>'
+
+// 章节是主笔真正需要的交接内容。可选项的格式偏差不应使整篇写作中断。
+function normalizePlan(value) {
+  const text = v => typeof v === 'string' ? v.trim() : ''
+  const list = v => (Array.isArray(v) ? v : [v])
+    .map(item => text(item) || text(item?.title) || text(item?.text) || text(item?.description)).filter(Boolean)
+  const plan = value?.structure || value?.sections ? value : value?.outline ?? value?.plan ?? value?.data ?? value
+  const rows = Array.isArray(plan) ? plan : plan?.structure ?? plan?.sections ?? plan?.结构
+  if (!Array.isArray(rows) || !rows.length) throw new Error('策划缺少章节列表（structure），需要至少一个小标题')
+  const structure = rows.map((row, i) => {
+    const heading = text(row) || text(row?.heading) || text(row?.title) || text(row?.小标题)
+    if (!heading) throw new Error(`策划第 ${i + 1} 节缺少小标题（heading）`)
+    return { heading, points: list(row?.points ?? row?.keyPoints ?? row?.要点) }
+  })
+  return {
+    structure, thesis: text(plan.thesis) || text(plan.主旨), titles: list(plan.titles),
+    materials: list(plan.materials), opening: text(plan.opening), ending: text(plan.ending),
+  }
+}
+
+// 审稿的 JSON 契约只有 summary 和 edits 两个键。模型偶尔换成中文键名，或把 edits 写成
+// {位置, 问题, 改法} 这样的对象数组，这里都收敛回 { summary, edits: string[] }。
+function normalizeReview(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const pick = (...keys) => keys.map(key => source[key]).find(item => item != null)
+  const text = v => typeof v === 'string' ? v.trim()
+    : typeof v?.text === 'string' ? v.text.trim() : ''
+  const summary = text(pick('summary', '总评', '总结', '结论', 'review'))
+  if (!summary) throw new Error('审稿意见缺少 summary')
+  const raw = pick('edits', '意见', '修改', 'issues', 'suggestions')
+  if (raw === null || ('edits' in source && source.edits === null)) throw new Error('审稿意见的 edits 不是数组')
+  const rows = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]
+  const edits = rows.map(row => typeof row === 'string' ? row.trim()
+    : row && typeof row === 'object' ? Object.values(row).map(text).filter(Boolean).join('；') : '')
+    .filter(Boolean)
+  return { ...source, summary, edits }
+}
+
+export async function chatTurn(ctx, store, body, settings) {
   const state = await store.read()
   const article = state.articles.find(row => row.id === body.articleId)
   if (!article) throw fail(404, '文章不存在')
-  const dna = state.dnAs.find(row => row.id === (article.dnaId || state.activeDnaId)) ?? null
+  const dna = articleDna(state, article)
   const task = String(body.task || 'chat')
   const message = String(body.message || '').trim()
   if (task === 'chat' && !message) throw fail(400, '消息为空')
   if (!modelInfo(ctx, 'writing')) throw fail(400, '「写作与改写」还没有可用模型，请先在设置的模型分区里选择')
 
-  const maxTokens = task === 'draft' || task === 'polish' ? 8000 : task === 'outline' ? 2800 : task === 'title' || task === 'digest' ? 1400 : 3200
-  const prompts = await writingPrompts(ctx, {
+  const longForm = ['draft', 'polish', 'revise'].includes(task)
+  const maxTokens = longForm ? 8000 : task === 'outline' ? 2800 : task === 'title' || task === 'digest' ? 1400 : 3200
+  const job = editorialJobs.has(task) ? await prepareJob(task, body, article, state, settings) : null
+  if (task === 'voice' && hasStyle(dna)) job.system += '\n' + await dnaBlock(dna, { article, full: false })
+  const prompts = job ?? await writingPrompts(ctx, {
     task,
-    article,
+    automatic: body.automatic === true,
+    mode: body.mode,
+    draft: body.draft,
+    review: body.review,
+    article: task === 'finalize' ? { ...article, body: String(body.draft || '') } : article,
     dna,
     outline: body.outline,
     direction: body.direction,
@@ -472,21 +532,67 @@ async function chatTurn(ctx, store, body) {
     history: Array.isArray(body.history) ? body.history : [],
     message,
   })
-  const base = { role: 'writing', system: prompts.system, user: prompts.user, maxTokens, signal: AbortSignal.timeout(task === 'draft' || task === 'polish' ? 300_000 : 120_000) }
+  if (!job && body.context && body.automatic) {
+    prompts.user = '<material>' + JSON.stringify(body.context) + '</material>\n' + prompts.user
+    prompts.system += '\n尊重研究锁定的结论和证据边界。不要把假设当事实，不输出内部流程词或机械的大纲标签。保留原始图片和有效来源。'
+  }
+  if (task==='finalize' && body.mode==='deep') {
+    prompts.system += '\n深度稿的 titles 给出 15 个不同切口的标题，按推荐顺序排列，前五项为 TOP 5。选中的 titleIndex 必须来自前五项。'
+  }
+  const base = { role: 'writing', system: prompts.system, user: prompts.user, maxTokens, signal: AbortSignal.timeout(longForm ? 300_000 : 120_000) }
+  const jsonTask = Boolean(job) || task === 'review' || task === 'finalize' || task === 'outline' || task === 'title' || task === 'digest' || task === 'chat'
+  const automatic = body.automatic === true
+  const attempts = []
+  const trace = automatic ? { attempts, dna: job && (task !== 'voice' || !hasStyle(dna)) ? undefined : dna?.name, instructions: prompts.system, materials: job?.materials } : {}
   try {
-    const { text, model } = await callModel(ctx, base)
-    if (task === 'outline' || task === 'title' || task === 'digest' || task === 'chat') {
-      let data
+    // 解析或章节校验失败时最多补一次提醒。
+    let lastError = null
+    for (let attempt = 1; attempt <= (jsonTask ? 2 : 1); attempt += 1) {
+      const retry = automatic && task === 'outline'
+        ? `\n<retry>${lastError?.message}。请重新生成完整 JSON，structure 为非空数组，每项含非空字符串 heading 和字符串数组 points。</retry>`
+        : automatic && task === 'review'
+          ? `\n<retry>${lastError?.message}。请重新审稿，只输出一个 JSON 对象：{"summary":"一句话总评","edits":["位置、问题与可改法"]}；edits 是字符串数组，没有修改点给空数组。</retry>`
+        : job || task === 'finalize' ? '\n请按指定结构重新输出完整 JSON。'+(lastError?.message ?? '') : JSON_RETRY
+      const request = attempt === 1 ? base : { ...base, user: base.user + retry }
+      const record = { input: request.user }
+      if (automatic) attempts.push(record)
+      // 要 JSON 的任务挂上 emit_json 工具：DSH 的 llm 接口没有格式参数，工具调用是唯一的结构约束。
+      // 对话不挂，它本来就允许模型直接回散文。
+      let output = null
       try {
-        data = extractJson(text)
+        output = await callModel(ctx, { ...request, json: jsonTask && task !== 'chat' })
       } catch (error) {
-        if (task === 'chat') data = { reply: text }
-        else throw error
+        // 流里断了（比如工具参数被 DSH 判为非法 JSON，且本地也没能修回来）：记下来，还有一次机会就重来。
+        record.error = error.message
+        lastError = error
+        continue
       }
-      return { task, data, model, raw: text, engine: 'model' }
+      const { text, json, model, toolRaw } = output
+      Object.assign(record, { text, toolRaw, model })
+      if (!jsonTask) return { task, text: stripFence(text), model, engine: 'model', ...trace }
+      try {
+        const parsed = json ?? extractJson(text)
+        const data = job ? validateReport(task, parsed, job.materials)
+          : automatic && task === 'outline' ? normalizePlan(parsed)
+          : task === 'review' ? normalizeReview(parsed) : parsed
+        if (task==='finalize' && body.mode==='deep' && (!Array.isArray(data?.titles) || data.titles.length!==15 ||
+            new Set(data.titles).size!==15 || !Number.isInteger(data.titleIndex) || data.titleIndex<0 || data.titleIndex>=5)) {
+          throw Error('深度标题应有 15 个不同候选，推荐序号应为 0 至 4')
+        }
+        return { task, data, model, raw: text, engine: 'model', ...trace }
+      } catch (error) {
+        record.error = error.message
+        lastError = error
+        // 对话不需要 JSON：模型回了散文，本身就是能用的回复。
+        if (task === 'chat') return { task, data: { reply: text }, model, raw: text, engine: 'model' }
+      }
     }
-    return { task, text: stripFence(text), model, engine: 'model' }
+    throw lastError ?? new Error('模型没有返回 JSON')
   } catch (error) {
+    if (automatic) {
+      if (attempts.length) attempts.at(-1).error = error.message
+      return { task, engine: 'error', warning: error.message, ...trace }
+    }
     if (task === 'outline') return { task, data: fallbackOutline(article), engine: 'local', warning: error.message }
     if (task === 'title') return { task, data: fallbackTitle(article), engine: 'local', warning: error.message }
     if (task === 'digest') return { task, data: fallbackDigest(article), engine: 'local', warning: error.message }
@@ -519,6 +625,24 @@ export default {
     const radar = new Radar({ ctx, store, settings })
     settings.get().then(saved => configureModels(saved)).catch(() => {})
     settings.get().then(() => radar.sync()).catch(() => {})
+    // 官方 DeepSeek 线路留了个请求扩展口子：能给它补 response_format 这一层真正的格式约束。
+    // 别的线路（比如 claude / pi-ai）不消费这个注册表，那边只能靠 callModel 的 emit_json 工具。
+    const apiExtensions = typeof ctx.get === 'function' ? ctx.get('deepseekLlmApiExtensions') : null
+    if (typeof apiExtensions?.register === 'function' && typeof ctx.effect === 'function') {
+      ctx.effect(() => {
+        try {
+          return apiExtensions.register('response_format', {
+            prepare(request) {
+              if (request?.purpose !== JSON_PURPOSE) return undefined
+              return { value: { type: 'json_object' } }
+            },
+          })
+        } catch {
+          // 这个字段名被别家占了、或版本不收：不影响主流程，emit_json 那条路还管用。
+          return () => {}
+        }
+      }, 'dsh-gzh-desk: response_format for JSON calls')
+    }
     if (typeof ctx.effect === 'function') ctx.effect(() => () => radar.stop())
     ctx.effect(() => ctx.webServer.register({
       kind: 'prefix',

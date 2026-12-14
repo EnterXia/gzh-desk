@@ -273,32 +273,3 @@ export function SourcePicker({ value, onChange, busy = false }) {
     </div>
   )
 }
-
-/** 选题页上那一行：现在在抓哪几个榜，用的是它们的真名。点「调整」才展开面板。 */
-export function SourceLine({ sources, onOpen }) {
-  const custom = sources?.custom ?? []
-  const [catalog, setCatalog] = React.useState(null)
-
-  React.useEffect(() => {
-    let alive = true
-    loadTopicSources().then(data => { if (alive) setCatalog(data) }).catch(() => {})
-    return () => { alive = false }
-    // 名字只在挂载时取一次；开关状态跟着 sources 走
-  }, [])
-
-  const presetNames = (catalog?.presets ?? [])
-    .filter(row => sources?.enabled?.[row.id] ?? row.enabled)
-    .map(row => row.name)
-  const names = [...presetNames, ...custom.map(row => row.name).filter(Boolean)]
-
-  return (
-    <div className="gz-src-line-quiet">
-      <Icon name="layers" size={13} />
-      <span className="gz-src-line-names" title={names.join('、')}>
-        {names.length ? names.join(' · ') : '还没开任何热源'}
-      </span>
-      <span className="gz-src-line-total">{names.length} 源</span>
-      <button type="button" className="gz-linkbtn" onClick={onOpen}>调整</button>
-    </div>
-  )
-}

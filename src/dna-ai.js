@@ -1,6 +1,6 @@
 // 六层 DNA 的蒸馏提示词。每一层都带着本地统计和作者原文，不允许模型凭空归纳。
-// 一次蒸馏是 5 次调用：L1 / L2 / L3-L5 / L6 / Writing-DNA 整合；失败时由 dna-run 降级到本地层。
-import { callModel, LAYER_META, layerMarkdown, writingDnaMarkdown, excerpt, sourceText } from './ai.js'
+// 一次蒸馏是 6 次调用：L1 / L2 / L3-L5 / 领域与读者 / L6 / Writing-DNA 整合；失败时由 dna-run 降级到本地层。
+import { callJson, callModel, LAYER_META, layerMarkdown, writingDnaMarkdown, excerpt, sourceText } from './ai.js'
 import { evidenceDigest, imageDigest, profileDigest } from './dna-read.js'
 
 // 读稿阶段已经逐篇读过全文；这里只限制一次蒸馏最多带多少篇，避免超长语料失控。
@@ -13,6 +13,8 @@ export const DNA_STAGES = [
   { key: 'l1', label: '语言层', detail: '句长、用词、标点、人称' },
   { key: 'l2', label: '结构层', detail: '开头、推进、收尾的模板' },
   { key: 'l3l5', label: '选题与认知', detail: '写什么、为什么写、怎么看' },
+  // 领域和读者不让人手填：选题层蒸完之后，由模型从语料里归纳一次。
+  { key: 'profile', label: '归纳领域与读者', detail: '这个号在写什么、写给谁' },
   { key: 'l6', label: '视觉层', detail: '排版与图片习惯' },
   { key: 'writing', label: '整合 Writing-DNA', detail: '压成一份可执行的写作说明' },
 ]
@@ -319,22 +321,90 @@ export function splitCognitive(markdown) {
   return parts
 }
 
-export async function distillStage(ctx, dna, stage, { signal } = {}) {
-  const { system, user } = await buildDnaPrompts(dna, stage)
-  const maxTokens = stage === 'writing' ? 6000 : stage === 'l3l5' ? 8000 : 4000
-  const { text, model } = await callModel(ctx, {
+/** 归纳出来的两个字段都是给人看的短句，去掉引号和换行，长度也一并卡住。 */
+function cleanField(value, max) {
+  return String(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^[\s「『"“'《]+|[\s」』"”'》]+$/g, '')
+    .trim()
+    .slice(0, max)
+}
+
+/**
+ * 领域与读者：模型从语料的选题层、认知层和文章标题里反推，不再让人在表单里手填。
+ * 单独一次小调用，失败不致命 —— dna-run 会记一条警告并保留原值。
+ */
+export async function summarizeProfile(ctx, dna, { signal } = {}) {
+  const titles = (dna.sources ?? [])
+    .slice(0, 30)
+    .map((row, index) => `${index + 1}. ${row.title || row.name || '未命名'}`)
+    .join('\n')
+  const topic = layerMarkdown(dna, 'l3').slice(0, 2600) || '（选题层还没蒸出来）'
+  const vision = layerMarkdown(dna, 'l5').slice(0, 1600) || '（认知层还没蒸出来）'
+  const system = `你要替一位中文作者给他的公众号归档：判断这个号在写什么领域、写给什么读者。
+只根据给出的文章标题和已经蒸出来的选题、认知两层下判断，不要套用通用赛道名词，不要写成招商简介。
+领域用「+」连两三个具体的词；读者写成一个具体身份，再加半句他的处境。每个字段不超过 40 字。
+输出一个 JSON 对象，只有 niche 和 audience 两个字段，不要代码块，不要解释。`
+  const user = `公众号/作者：${dna.account || '未命名'}
+语料：${(dna.sources ?? []).length} 篇
+
+## 文章标题
+${titles || '（无）'}
+
+## 选题逻辑（写什么、不写什么）
+${topic}
+
+## 认知框架（反复处理的问题与判断）
+${vision}
+
+输出：{"niche":"","audience":""}`
+  const { data, model } = await callJson(ctx, {
     role: 'dna',
     system,
     user,
-    maxTokens,
+    maxTokens: 400,
     signal,
-    light: false,
+    light: true,
     sessionId: `dsh-gzh-desk-dna-${dna.id}`,
   })
-  const markdown = cleanMarkdown(text)
-  if (!markdown || markdown.length < 200) throw new Error('模型返回的内容过短')
-  if (stage === 'l3l5') return { markdown, model, parts: splitCognitive(markdown) }
-  return { markdown, model }
+  const niche = cleanField(data?.niche, 40)
+  const audience = cleanField(data?.audience, 40)
+  if (!niche && !audience) throw new Error('模型没有归纳出领域与读者')
+  return { niche, audience, model }
+}
+
+// 每层「算数」的最短长度，默认 200 字。视觉层是唯一的例外：语料本来就没配图时，
+// 它写得短是对的，一刀切会把一个正确的短答案判成失败、退成本地统计。
+const STAGE_MIN = { l6: 40 }
+
+export async function distillStage(ctx, dna, stage, { signal } = {}) {
+  const { system, user } = await buildDnaPrompts(dna, stage)
+  const maxTokens = stage === 'writing' ? 6000 : stage === 'l3l5' ? 8000 : 4000
+  const min = STAGE_MIN[stage] ?? 200
+  const attempt = async extra => {
+    const { text, model } = await callModel(ctx, {
+      role: 'dna',
+      system,
+      user: extra ? `${user}${extra}` : user,
+      maxTokens,
+      signal,
+      light: false,
+      sessionId: `dsh-gzh-desk-dna-${dna.id}`,
+    })
+    return { markdown: cleanMarkdown(text), model }
+  }
+  let result = await attempt('')
+  if (!result.markdown || result.markdown.length < min) {
+    if (signal?.aborted) throw new Error('已取消')
+    // 太短通常不是不能写，是模型偷懒：把要求再说明白一次，比整层降级划算。
+    result = await attempt(
+      `\n\n上一次只写了 ${result.markdown?.length ?? 0} 字，太粗略。请按上面每一节重写，每个小节至少给一句具体结论，不要只写标题。`,
+    )
+  }
+  const markdown = result.markdown
+  if (!markdown || markdown.length < min) throw new Error('模型返回的内容过短')
+  if (stage === 'l3l5') return { markdown, model: result.model, parts: splitCognitive(markdown) }
+  return { markdown, model: result.model }
 }
 
 /** 模型不可用时的降级：保留本地统计层，至少让界面能用。 */

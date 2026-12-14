@@ -423,13 +423,16 @@ export function SettingsPage() {
               <div><span>写作 DNA</span><b>{formatNumber(state.dnAs.length)}</b></div>
               <div><span>素材</span><b>{formatNumber(state.assets.length)}</b></div>
             </div>
-            {state.demo ? (
+            {state.demo && (
+              state.articles.some(row => row.demo || row.id.startsWith('art_demo_')) ||
+              state.ideas.some(row => row.demo || /^idea_[1-5]$/.test(row.id)) ||
+              state.dnAs.some(row => row.demo) ||
+              state.profile?.name === '山窗札记'
+            ) && (
               <div className="gz-demo-box">
                 <div><b>当前包含示例内容</b><p>清除后只删除示例文章、示例选题和示例 DNA。你自己的内容不受影响；这次操作也可以撤销。</p></div>
                 <button type="button" className="gz-btn is-danger" onClick={() => setConfirmClear(true)} disabled={busy === 'clear'}>清除示例内容</button>
               </div>
-            ) : (
-              <div className="gz-note-block is-ok"><Icon name="check" size={16} /><div><b>示例内容已清除</b><p>现在看到的所有内容都属于你自己。</p></div></div>
             )}
             <div className="gz-note-block">
               <Icon name="layers" size={16} />

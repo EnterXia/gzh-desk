@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   chunkText, evidenceDigest, imageDigest, mergeProfiles, normalizeProfile,
-  profileDigest, readPrompt, verifyQuotes,
+  profileDigest, readPrompt, readSource, verifyQuotes,
 } from '../src/dna-read.js'
 import { imageSources, sampleImageArticles } from '../src/dna-images.js'
 import { analyzeArticle, qualityOf } from '../src/dna-stats.js'
@@ -188,5 +188,49 @@ test('qualityOf 反映读稿、结构标注、证据与配图覆盖', () => {
 
 test('DNA_STAGES 先读稿，再进入五层与整合', () => {
   assert.equal(DNA_STAGES[0].key, 'read')
-  assert.deepEqual(DNA_STAGES.slice(1).map(row => row.key), ['l1', 'l2', 'l3l5', 'l6', 'writing'])
+  assert.deepEqual(DNA_STAGES.slice(1).map(row => row.key), ['l1', 'l2', 'l3l5', 'profile', 'l6', 'writing'])
+})
+
+/** 只会按顺序吐固定文本的假模型：第一次写坏、第二次正常，用来验证「再要一次」。 */
+function ctxSequence(texts) {
+  let calls = 0
+  return {
+    calls: () => calls,
+    get(name) {
+      if (name === 'llm') {
+        return {
+          prepareCall: async () => ({
+            config: {},
+            stream: async function* () {
+              const text = texts[Math.min(calls, texts.length - 1)]
+              calls += 1
+              yield { type: 'text-delta', text }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }),
+        }
+      }
+      if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'test', model: 'test-model' }) }
+      return undefined
+    },
+  }
+}
+
+const READ_SOURCE = { id: 's1', title: '标题', date: '2026-06-01' }
+const READ_DNA = { id: 'd1' }
+
+test('读稿：模型写坏 JSON 时会再要一次，救回来就不算这篇失败', async () => {
+  const good = JSON.stringify({ article_type: '深度分析', quotes: ['第一句原话。'], notable: '' })
+  const ctx = ctxSequence(['我看不出这段在写什么。', good])
+  const profile = await readSource(ctx, { dna: READ_DNA, source: READ_SOURCE, text: '第一句原话。第二句原话。'.repeat(12) })
+  assert.equal(profile.articleType, '深度分析')
+  assert.deepEqual(profile.quotes, ['第一句原话。'])
+  assert.equal(ctx.calls(), 2)
+})
+
+test('读稿：轻微写坏（少个逗号）就地补好，不多花一次调用', async () => {
+  const ctx = ctxSequence(['{"article_type":"深度分析" "quotes":["第一句原话。"]}'])
+  const profile = await readSource(ctx, { dna: READ_DNA, source: READ_SOURCE, text: '第一句原话。第二句原话。'.repeat(12) })
+  assert.equal(profile.articleType, '深度分析')
+  assert.equal(ctx.calls(), 1)
 })

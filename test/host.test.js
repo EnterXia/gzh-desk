@@ -63,6 +63,19 @@ test('GET models 带上按用途的选择；state 里带每个用途的最近状
   assert.equal(state.body.model, null)
 })
 
+test('分榜 GET 路由可读取指定榜单，未启用的源返回明确错误', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    word_list: [{ word: '今日话题', hot_value: 1200 }],
+  })))
+  const result = await call('GET', '/gzh-desk/topics/board?id=douyin')
+  assert.equal(result.status, 200)
+  assert.equal(result.body.items[0].title, '今日话题')
+  assert.equal(result.body.items[0].rank, 1)
+  const missing = await call('GET', '/gzh-desk/topics/board?id=missing')
+  assert.equal(missing.status, 404)
+  assert.match(missing.body.error, /未启用/)
+})
+
 test('GET topics/status 在没有联网检索能力时说清原因', async () => {
   const response = await call('GET', '/gzh-desk/topics/status')
   assert.equal(response.status, 200)
@@ -190,6 +203,19 @@ test('试抓可以按 id 拿已存的源；找不到 id 就 400', async () => {
   const miss = await call('POST', '/gzh-desk/topics/sources/probe', { id: '不存在' })
   assert.equal(miss.status, 400)
   assert.match(miss.body.error, /找不到/)
+})
+
+test('分榜 GET 路由可读取指定榜单，未启用的源返回明确错误', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    word_list: [{ word: '今日话题', hot_value: 1200 }],
+  })))
+  const result = await call('GET', '/gzh-desk/topics/board?id=douyin')
+  assert.equal(result.status, 200)
+  assert.equal(result.body.items[0].title, '今日话题')
+  assert.equal(result.body.items[0].rank, 1)
+  const missing = await call('GET', '/gzh-desk/topics/board?id=missing')
+  assert.equal(missing.status, 404)
+  assert.match(missing.body.error, /未启用/)
 })
 
 test('GET topics/status 顺带说清这一轮会抓哪几个源', async () => {

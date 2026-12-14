@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const home = await mkdtemp(join(tmpdir(), 'gzh-dna-run-'))
 process.env.DSH_HOME = home
 const { Store } = await import('../src/store.js')
-const { DnaRunner } = await import('../src/dna-run.js')
+const { DnaRunner, summarizeWarnings } = await import('../src/dna-run.js')
 
 const ARTICLES = [
   '我一直觉得，工具不是答案。它更像一个需要交代清楚的实习生。\n\n先把问题写下来，再决定要不要问。\n\n## 一个具体的例子\n\n我用了三个月，才学会不把 AI 当搜索引擎。每次想偷懒的时候，它都会把懒惰放大一倍。真正难的从来不是提问，而是先把问题写清楚，写到自己都不好意思含糊。',
@@ -16,6 +16,7 @@ const ARTICLES = [
 ]
 
 const TYPES = ['深度分析', '短评', '访谈']
+const PROFILE_JSON = JSON.stringify({ niche: 'AI 协作 + 内容体系', audience: '想靠写作立住的内容创作者' })
 
 function profileFor(index) {
   return JSON.stringify({
@@ -47,8 +48,10 @@ test('读稿阶段先于五层运行，并把档案、证据、元数据写回 D
         const system = String(request.system ?? '')
         const user = (request.messages?.[0]?.content ?? []).find(part => part.type === 'text')?.text ?? ''
         const isRead = /只输出一个 JSON/.test(system)
-        calls.push(isRead ? `read:${user.match(/正在读：《([^》]+)》/)?.[1] ?? '?'}` : 'layer')
-        yield { type: 'text-delta', text: isRead ? profileFor(readIndex++) : layerMarkdown }
+        // 归纳领域与读者也是一次独立调用，别和五层的返回值混在一起。
+        const isProfile = /niche 和 audience/.test(system)
+        calls.push(isRead ? `read:${user.match(/正在读：《([^》]+)》/)?.[1] ?? '?'}` : isProfile ? 'profile' : 'layer')
+        yield { type: 'text-delta', text: isRead ? profileFor(readIndex++) : isProfile ? PROFILE_JSON : layerMarkdown }
         yield { type: 'finish', reason: { kind: 'stop' } }
       },
     }),
@@ -84,6 +87,11 @@ test('读稿阶段先于五层运行，并把档案、证据、元数据写回 D
   // 三次读稿调用必须发生在五层之前。
   assert.deepEqual(calls.slice(0, 3), ['read:文章 1', 'read:文章 2', 'read:文章 3'])
   assert.equal(calls.filter(row => row === 'layer').length, 5)
+  // 领域与读者由模型归纳：一次调用，且在选题层蒸完之后。
+  assert.equal(calls.filter(row => row === 'profile').length, 1)
+  // 顺序：读稿 ×3 → 语言/结构/选题认知 → 归纳领域与读者 → 视觉 → 整合
+  assert.deepEqual(calls.slice(0, 3), ['read:文章 1', 'read:文章 2', 'read:文章 3'])
+  assert.deepEqual(calls.slice(3), ['layer', 'layer', 'layer', 'profile', 'layer', 'layer'])
 
   const saved = (await store.read()).dnAs.find(row => row.id === dna.id)
   assert.equal(Object.keys(saved.profiles).length, 3)
@@ -96,6 +104,10 @@ test('读稿阶段先于五层运行，并把档案、证据、元数据写回 D
   assert.equal(saved.quality.checks.find(row => row.id === 'annotate').ok, true)
   assert.equal(saved.quality.checks.find(row => row.id === 'types').ok, true)
   assert.equal(saved.quality.checks.find(row => row.id === 'evidence').ok, true)
+  assert.equal(saved.niche, 'AI 协作 + 内容体系')
+  assert.equal(saved.audience, '想靠写作立住的内容创作者')
+  assert.equal(saved.profileModel, 'test-model')
+  assert.ok(saved.profileAt)
   assert.equal(saved.engine, 'model')
   assert.ok(saved.readAt)
 
@@ -108,8 +120,40 @@ test('读稿阶段先于五层运行，并把档案、证据、元数据写回 D
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.equal(calls.some(row => row.startsWith('read:')), false)
+
+  // 单独补蒸一层：别的层一个字都不该动，模型也只该被叫一次。
+  const before = (await store.read()).dnAs.find(row => row.id === dna.id)
+  calls.length = 0
+  await runner.run(dna.id, { stages: ['l6'] })
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const status = runner.status(dna.id)
+    if (status && status.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  const after = (await store.read()).dnAs.find(row => row.id === dna.id)
+  assert.deepEqual(calls, ['layer'])
+  assert.equal(after.layers.l1.markdown, before.layers.l1.markdown)
+  assert.equal(after.layers.l6.engine, 'model')
+  assert.equal(after.progress.total, 1)
+  assert.equal(after.engine, 'model')
 })
 
 after(async () => {
   await rm(home, { recursive: true, force: true })
+})
+
+test('蒸馏警告压成一句人话：几篇没读出结构、哪一层退回本地统计', () => {
+  assert.equal(summarizeWarnings([]), null)
+  assert.equal(
+    summarizeWarnings([
+      { stage: 'read', message: '《A》模型没有返回 JSON' },
+      { stage: 'read', message: '《B》Expected \',\' or \'}\' after property value in JSON' },
+    ]),
+    '2 篇语料没读出结构',
+  )
+  assert.equal(
+    summarizeWarnings([{ stage: 'read', message: '《A》坏' }, { stage: 'l1', message: '模型不可用' }, { stage: 'l1', message: '再来一次' }]),
+    '1 篇语料没读出结构；语言层退回了本地统计',
+  )
+  assert.equal(summarizeWarnings([{ stage: 'read', message: '读稿没有成功任何一篇，五层将退回节选模式' }]), '读稿没能用上模型')
 })

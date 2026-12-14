@@ -9,6 +9,17 @@ const out = '.tmp/preview'
 
 await mkdir(out, { recursive: true })
 
+await writeFile(`${out}/preview-desk.js`, `
+export * from './desk-mock.js'
+export async function loadBoard(id) {
+  const titles = ['供暖之后，北方人的衣柜变了', '早八人把睡眠算成了成本', '冬季通勤怎么穿', '办公室午休指南', '周末去哪里看雪', '年轻人开始在家做面包', '冬天的第一场夜跑', '旧书店里的城市记忆', '晚餐后散步的一百种路线', '地铁上的阅读时间']
+  const items = Array.from({ length: 23 }, (_, i) => ({
+    title: titles[i % titles.length] + ' · ' + (i + 1), rank: i + 1, heat: String(52000 - i * 520)
+  }))
+  return { items, total: items.length, fetchedAt: new Date().toISOString() }
+}
+`)
+
 const entry = `${out}/entry.jsx`
 await writeFile(entry, `
 import React from 'react'
@@ -23,7 +34,7 @@ document.head.append(style)
 
 createRoot(document.getElementById('root')).render(
   React.createElement('div', { className: 'gz-root' },
-    React.createElement(IdeasPage),
+    React.createElement('main', { className: 'gz-body' }, React.createElement(IdeasPage)),
     React.createElement(Toast),
   ),
 )
@@ -45,14 +56,14 @@ await build({
     name: 'mock-desk',
     setup(build) {
       // 只替换 client/desk.js，其余照旧
-      build.onResolve({ filter: /\/desk\.js$/ }, () => ({ path: new URL('../.tmp/preview/desk-mock.js', import.meta.url).pathname }))
+      build.onResolve({ filter: /\/desk\.js$/ }, () => ({ path: new URL('../.tmp/preview/preview-desk.js', import.meta.url).pathname }))
     },
   }],
 })
 
 const shell = await readFile('.tmp/preview/shell.html', 'utf8').catch(() => `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>选题页预览</title>
-<style>html,body{margin:0;background:#0b0c0e}#root{min-height:100vh}</style>
+<style>html,body{margin:0;background:#f4f6fa}#root{height:100vh}</style>
 </head><body><div id="root"></div><script src="./bundle.js"></script></body></html>`)
 
 const previewSettings = {

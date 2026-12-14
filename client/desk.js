@@ -1,3 +1,4 @@
+import { journal } from './journal.js'
 // 公众号工作台的浏览器状态层。只做三件事：请求 host、保存快照、把状态变化推给 React。
 import React from 'react'
 
@@ -58,8 +59,8 @@ export function toast(text, kind = 'info') {
   setTimeout(() => setDesk(s => ({ toasts: s.toasts.filter(row => row.id !== id) })), 4200)
 }
 
-export async function request(path, { method = 'GET', body, raw, headers } = {}) {
-  const init = { method, headers: { ...(headers ?? {}) }, credentials: 'same-origin' }
+export async function request(path, { method = 'GET', body, raw, headers, signal } = {}) {
+  const init = { method, signal, headers: { ...(headers ?? {}) }, credentials: 'same-origin' }
   if (raw !== undefined) init.body = raw
   else if (body !== undefined) {
     init.headers['content-type'] = 'application/json'
@@ -189,6 +190,19 @@ export async function runDiscovery({ direction, count } = {}) {
   })
 }
 
+export async function loadBoard(id) {
+  try {
+    return await request(`topics/board?id=${encodeURIComponent(id)}`)
+  } catch (error) {
+    // 桌面端可能只刷新了前端。旧试抓接口会按方向重排样本，不能标为原榜排名。
+    if (error.status !== 404 || error.message !== '接口不存在') throw error
+    const notice = '当前后台尚未加载分榜接口。请完全退出并重新打开 DeepSeek Harness，恢复完整榜单和分页。'
+    const probe = await probeTopicSource({ id }).catch(() => null)
+    if (!probe?.samples?.length) throw new Error(notice)
+    return { items: probe.samples, preview: true, notice }
+  }
+}
+
 /** 热点源清单：内置源的开关、自定义源、上限。 */
 export async function loadTopicSources() {
   return request('topics/sources')
@@ -221,6 +235,7 @@ export async function createArticle(input) {
 
 export async function deleteArticle(id) {
   await dispatchOps([{ type: 'article.delete', id }], { label: '删除文章' })
+  await journal(id,null).catch(()=>{})
   const state = snapshot.state
   if (state && !state.articles.some(row => row.id === id)) {
     setDesk({ activeArticleId: state.articles[0]?.id ?? null })
@@ -240,8 +255,8 @@ export async function uploadImage(file) {
   return data
 }
 
-export async function chatTurn(payload) {
-  return request('chat', { method: 'POST', body: payload })
+export async function chatTurn(payload, signal) {
+  return request('chat', { method: 'POST', body: payload, signal })
 }
 
 export async function previewArticle(id) {
@@ -378,8 +393,8 @@ export function pollDna(id) {
   tick()
 }
 
-export async function runDna(id) {
-  const data = await request('dna/run', { method: 'POST', body: { id } })
+export async function runDna(id, stages = null) {
+  const data = await request('dna/run', { method: 'POST', body: stages?.length ? { id, stages } : { id } })
   setDesk(s => ({ dnaJobs: { ...s.dnaJobs, [id]: data.status } }))
   pollDna(id)
   return data.status

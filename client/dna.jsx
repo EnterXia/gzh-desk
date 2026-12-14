@@ -6,6 +6,7 @@ import {
 } from './desk.js'
 import { Empty, Field, Icon, Modal, ProgressBar, Prose, Spinner } from './ui.jsx'
 import { formatDate, formatNumber } from './format.js'
+import { corpusKey, readCorpus, skipNote } from '../src/corpus.js'
 
 const LAYERS = [
   { key: 'l1', no: '01', name: '语言 DNA', file: '语言DNA.md', hint: '句长、节奏、标点、词的选择' },
@@ -23,28 +24,57 @@ const STAGE_LABEL = {
   l1: '蒸馏：语言 DNA',
   l2: '蒸馏：文章结构',
   l3l5: '蒸馏：选题、素材与认知',
+  profile: '归纳领域与读者',
   l6: '蒸馏：视觉风格',
   writing: '汇总 Writing-DNA',
   done: '完成',
 }
+// 按钮上用的短名：横幅那一行放不下「蒸馏：视觉风格」这种全称。
+const STAGE_SHORT = {
+  read: '读稿',
+  l1: '语言层',
+  l2: '结构层',
+  l3l5: '选题与认知',
+  profile: '领域与读者',
+  l6: '视觉层',
+  writing: 'Writing-DNA',
+}
+// 老记录没有 failedStages 字段，从 error 文本（如 `l6: 视觉层退回了本地统计`）里认。
+function failedStageKeys(dna) {
+  if (Array.isArray(dna?.failedStages)) return dna.failedStages
+  return [...new Set(
+    String(dna?.error ?? '')
+      .split('；')
+      .map(row => row.split(':')[0].trim())
+      .filter(row => STAGE_LABEL[row] && row !== 'done'),
+  )]
+}
 
 function CreateDnaDialog({ onClose }) {
-  const [form, setForm] = React.useState({ name: '', account: '', niche: '', audience: '', language: 'zh', start: true })
+  const [form, setForm] = React.useState({ name: '', account: '', language: 'zh', start: true })
   const [sources, setSources] = React.useState([])
   const [paste, setPaste] = React.useState('')
   const [busy, setBusy] = React.useState(false)
+  const [reading, setReading] = React.useState(false)
   const [stage, setStage] = React.useState('')
   const fileRef = React.useRef(null)
+  const dirRef = React.useRef(null)
   const update = key => event => setForm(row => ({ ...row, [key]: event.target.value }))
 
   const readFiles = async files => {
-    const rows = []
-    for (const file of files) {
-      const text = await file.text()
-      const title = (text.match(/^#\s+(.+)$/m)?.[1] || file.name.replace(/\.[^.]+$/, '')).slice(0, 120)
-      rows.push({ name: file.name, title, text, html: /\.html?$/i.test(file.name) ? text : undefined, date: file.name.match(/(20\d{2})[-_.年](\d{1,2})/)?.[0]?.replace(/[年_.]/, '-') ?? '' })
+    if (!files.length) return
+    setReading(true)
+    try {
+      const { rows, skipped } = await readCorpus(files, new Set(sources.map(corpusKey)))
+      if (rows.length) setSources(current => [...current, ...rows])
+      const note = skipNote(skipped)
+      if (!rows.length) toast(note ? `没找到能用的文章，跳过了 ${note}` : '没找到能用的文章（支持 .md / .txt / .html）', 'error')
+      else if (note) toast(`加入 ${rows.length} 篇，跳过 ${note}`)
+    } catch (error) {
+      toast(`读取语料失败：${error?.message ?? error}`, 'error')
+    } finally {
+      setReading(false)
     }
-    setSources(current => [...current, ...rows])
   }
 
   const addPaste = () => {
@@ -70,8 +100,6 @@ function CreateDnaDialog({ onClose }) {
         ...form,
         name: form.name.trim(),
         account: form.account.trim(),
-        niche: form.niche.trim(),
-        audience: form.audience.trim(),
         sources: sources.map(row => ({ ...row, text: row.text, date: row.date || '' })),
       })
       if (form.start) {
@@ -107,19 +135,16 @@ function CreateDnaDialog({ onClose }) {
             <input value={form.account} onChange={update('account')} placeholder="山窗札记" maxLength={40} />
           </Field>
         </div>
-        <div className="gz-form-grid">
-          <Field label="领域">
-            <input value={form.niche} onChange={update('niche')} placeholder="AI、内容系统与个体成长" maxLength={80} />
-          </Field>
-          <Field label="读者">
-            <input value={form.audience} onChange={update('audience')} placeholder="内容创作者、独立开发者" maxLength={120} />
-          </Field>
-        </div>
+        <p className="gz-form-note">领域和读者不用填。蒸馏时 AI 会从这些文章里归纳出来，之后显示在 DNA 详情页顶部。</p>
 
         <div className="gz-corpus-box">
           <div className="gz-corpus-head">
-            <div><b>历史文章语料</b><small>支持 .md / .txt / .html，多选导入；建议 20 篇以上，覆盖不同内容类型。</small></div>
-            <button type="button" className="gz-btn is-small" onClick={() => fileRef.current?.click()}><Icon name="upload" size={14} />选择文件</button>
+            <div><b>历史文章语料</b><small>直接选整个文件夹，或者挑几篇；支持 .md / .txt / .html，建议 20 篇以上。</small></div>
+            <div className="gz-corpus-acts">
+              <button type="button" className="gz-btn is-small" onClick={() => dirRef.current?.click()} disabled={reading}><Icon name="folder" size={14} />{reading ? '读取中…' : '选择文件夹'}</button>
+              <button type="button" className="gz-btn is-small" onClick={() => fileRef.current?.click()} disabled={reading}><Icon name="upload" size={14} />选择文件</button>
+            </div>
+            <input ref={dirRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={event => { readFiles([...event.target.files]); event.target.value = '' }} />
             <input ref={fileRef} type="file" hidden multiple accept=".md,.markdown,.txt,.html,.htm,text/plain,text/markdown,text/html" onChange={event => { readFiles([...event.target.files]); event.target.value = '' }} />
           </div>
           {sources.length ? (
@@ -152,14 +177,23 @@ function AddSourcesDialog({ dna, onClose }) {
   const [sources, setSources] = React.useState([])
   const [paste, setPaste] = React.useState('')
   const [busy, setBusy] = React.useState(false)
+  const [reading, setReading] = React.useState(false)
   const fileRef = React.useRef(null)
+  const dirRef = React.useRef(null)
   const readFiles = async files => {
-    const rows = []
-    for (const file of files) {
-      const text = await file.text()
-      rows.push({ name: file.name, title: (text.match(/^#\s+(.+)$/m)?.[1] || file.name.replace(/\.[^.]+$/, '')).slice(0, 120), text, html: /\.html?$/i.test(file.name) ? text : undefined, date: '' })
+    if (!files.length) return
+    setReading(true)
+    try {
+      const { rows, skipped } = await readCorpus(files, new Set(sources.map(corpusKey)))
+      if (rows.length) setSources(current => [...current, ...rows])
+      const note = skipNote(skipped)
+      if (!rows.length) toast(note ? `没找到能用的文章，跳过了 ${note}` : '没找到能用的文章（支持 .md / .txt / .html）', 'error')
+      else if (note) toast(`加入 ${rows.length} 篇，跳过 ${note}`)
+    } catch (error) {
+      toast(`读取语料失败：${error?.message ?? error}`, 'error')
+    } finally {
+      setReading(false)
     }
-    setSources(current => [...current, ...rows])
   }
   const addPaste = () => {
     const chunks = paste.split(/\n\s*---\s*\n/).map(text => text.trim()).filter(Boolean)
@@ -189,8 +223,12 @@ function AddSourcesDialog({ dna, onClose }) {
     )}>
       <div className="gz-form">
         <div className="gz-corpus-head">
-          <div><b>选择文章文件</b><small>.md / .txt / .html</small></div>
-          <button type="button" className="gz-btn is-small" onClick={() => fileRef.current?.click()}><Icon name="upload" size={14} />选择文件</button>
+          <div><b>选择文章文件</b><small>.md / .txt / .html，可以整个文件夹一起加</small></div>
+          <div className="gz-corpus-acts">
+            <button type="button" className="gz-btn is-small" onClick={() => dirRef.current?.click()} disabled={reading}><Icon name="folder" size={14} />{reading ? '读取中…' : '选择文件夹'}</button>
+            <button type="button" className="gz-btn is-small" onClick={() => fileRef.current?.click()} disabled={reading}><Icon name="upload" size={14} />选择文件</button>
+          </div>
+          <input ref={dirRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={event => { readFiles([...event.target.files]); event.target.value = '' }} />
           <input ref={fileRef} type="file" hidden multiple accept=".md,.markdown,.txt,.html,.htm,text/plain,text/markdown,text/html" onChange={event => { readFiles([...event.target.files]); event.target.value = '' }} />
         </div>
         {sources.length ? <div className="gz-corpus-list">{sources.map((row, index) => <div key={index}><span>{row.title}</span><small>{row.text.length} 字</small><button type="button" className="gz-linkbtn is-danger" onClick={() => setSources(rows => rows.filter((_, i) => i !== index))}>移除</button></div>)}</div> : null}
@@ -208,10 +246,17 @@ function DnaDetail({ dna }) {
   const job = dnaJobs[dna.id]
   const running = job?.status === 'running' || dna.status === 'running'
   const progress = running ? (job ?? dna.progress ?? {}) : null
-  const rawWarning = !running ? (job?.warnings?.[0]?.message || dna.error || '') : ''
+  const rawWarning = !running
+    ? (job?.warnings?.length ? job.warnings.map(row => row.message).join('；') : dna.error || '')
+    : ''
   const warning = /no API key/i.test(rawWarning)
     ? '未配置模型 API Key。请先在 DSH「设置 → 模型」填入 DEEPSEEK_API_KEY，或继续使用本地统计。'
     : rawWarning
+  const readCheck = dna.quality?.checks?.find(row => row.id === 'read')
+  const failedStages = failedStageKeys(dna)
+  const failedLabel = failedStages.length === 1
+    ? (STAGE_SHORT[failedStages[0]] ?? failedStages[0])
+    : `${failedStages.length} 层`
   const [tab, setTab] = React.useState(dna.layers?.writing ? 'writing' : 'l1')
   const [adding, setAdding] = React.useState(false)
   const [removing, setRemoving] = React.useState(null)
@@ -235,6 +280,19 @@ function DnaDetail({ dna }) {
   const start = async () => {
     setBusy('run')
     try { await runDna(dna.id) } catch (error) { toast(error.message, 'error') } finally { setBusy('') }
+  }
+  // 只重跑失败的那几层：读稿按内容哈希走缓存，已经读过的文章不会再花一次模型。
+  const refill = async () => {
+    if (!failedStages.length) return
+    setBusy('refill')
+    try {
+      await runDna(dna.id, failedStages)
+      toast(`正在补蒸${failedStages.length === 1 ? failedLabel : `这 ${failedStages.length} 层`}，别的层不动`)
+    } catch (error) {
+      toast(error.message, 'error')
+    } finally {
+      setBusy('')
+    }
   }
   const cancel = async () => {
     try { await cancelDna(dna.id) } catch (error) { toast(error.message, 'error') }
@@ -279,7 +337,7 @@ function DnaDetail({ dna }) {
         <div className="gz-dna-head-main">
           <span className="gz-eyebrow">WRITING DNA · {dna.sources.length} 篇语料</span>
           <h1>{dna.name}</h1>
-          <p>{dna.niche || '领域未填写'}{dna.audience ? ` · 写给 ${dna.audience}` : ''}</p>
+          <p>{[dna.niche || '领域与读者待归纳', dna.audience ? `写给 ${dna.audience}` : ''].filter(Boolean).join(' · ')}</p>
           <div className="gz-dna-head-actions">
             <button type="button" className="gz-btn is-small" onClick={() => setAdding(true)}><Icon name="plus" size={14} />补充语料</button>
             <button type="button" className="gz-btn is-small" onClick={exportAll} disabled={busy === 'export'}><Icon name="download" size={14} />{busy === 'export' ? '导出中…' : '导出'}</button>
@@ -298,8 +356,27 @@ function DnaDetail({ dna }) {
       {warning ? (
         <div className="gz-dna-warning">
           <Icon name="alert" size={16} />
-          <div><b>这一轮没有完整调用模型</b><span title={warning}>{warning}</span></div>
-          <small>在「设置」里确认模型与 API Key 后，可重新蒸馏；本地统计已保留。</small>
+          <div>
+            <b>{dna.warn || (readCheck && !readCheck.ok ? '有几篇语料没读出结构' : '这一轮有部分内容退回了本地统计')}</b>
+            <span title={warning}>{warning}</span>
+          </div>
+          <div className="gz-dna-warning-foot">
+            <small>
+              {readCheck && !readCheck.ok
+                ? `已读完 ${readCheck.value}；补蒸只重跑这一层，读过的文章走缓存不会重读。`
+                : '补蒸只重跑失败的那层，其余五层的内容保持不动。'}
+            </small>
+            {failedStages.length ? (
+              <button
+                type="button"
+                className="gz-btn is-small"
+                disabled={Boolean(busy)}
+                onClick={refill}
+              >
+                {failedStages.length === 1 ? `补蒸${failedLabel}` : `补蒸 ${failedLabel}`}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

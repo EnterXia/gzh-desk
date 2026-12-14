@@ -13,6 +13,7 @@ const {
   aggregate,
   prioritize,
   fetchHotlist,
+  readBoard,
 } = await import('../src/sources.js')
 
 const weiboBody = JSON.stringify({
@@ -289,4 +290,29 @@ test('掘金这种标题藏在 content.title 里的也能读，链接按 content
   )
   assert.deepEqual(rows.map(row => row.title), ['Code Review 还 Review 个球啊'])
   assert.equal(rows[0].link, 'https://juejin.cn/post/7717548407396532267')
+})
+
+test('分榜只读取指定的启用源，保留排名和重复标题，不受模型输入条数限制', async () => {
+  const words = Array.from({ length: 90 }, (_, index) => ({ word: '话题' + Math.floor(index / 2), hot_value: 100 - index }))
+  const calls = []
+  const fetchText = async spec => {
+    calls.push(spec.id)
+    return JSON.stringify({ word_list: words })
+  }
+  const settings = { limit: 10, enabled: { douyin: true, baidu: false } }
+  const result = await readBoard(settings, 'douyin', fetchText)
+  assert.equal(result.total, 90)
+  assert.equal(result.items.length, 80)
+  assert.equal(result.items[1].title, '话题0')
+  assert.equal(result.items[10].rank, 11)
+  assert.equal(result.items[10].heat, '90')
+  assert.equal(await readBoard(settings, 'baidu', fetchText), null)
+  assert.equal(await readBoard(settings, 'unknown', fetchText), null)
+  assert.deepEqual(calls, ['douyin'])
+})
+
+test('自定义分榜可区分空数据与请求失败', async () => {
+  const settings = { custom: [{ id: 'custom_test', name: '测试榜', format: 'text', url: 'https://example.org/test' }] }
+  assert.equal((await readBoard(settings, 'custom_test', async () => '')).total, 0)
+  await assert.rejects(readBoard(settings, 'custom_test', async () => { throw new Error('HTTP 503') }), /HTTP 503/)
 })

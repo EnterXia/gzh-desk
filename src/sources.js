@@ -535,3 +535,15 @@ export async function fetchHotlist({
     error: items.length ? null : (reports.find(row => row.error)?.error || '所有热点源都没读出条目'),
   }
 }
+
+/** 单榜按来源顺序展示，独立于模型的方向排序、去重和输入条数设置。 */
+export async function readBoard(settings, id, fetchText = defaultFetchText) {
+  const spec = resolveSources(settings).find(row => row.id === id)
+  if (!spec) return null
+  const rows = parseHotItems(await fetchText(spec), spec)
+  return {
+    items: rows.slice(0, MAX_LIMIT),
+    total: rows.length,
+    fetchedAt: new Date().toISOString(),
+  }
+}

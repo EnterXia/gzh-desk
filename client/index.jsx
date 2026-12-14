@@ -61,7 +61,6 @@ const DNA_STAGES = { prepare: '准备语料', starting: '准备语料', read: '�
 function Rail({ onCommand }) {
   const { state, view, model, modelOk, modelError, dnaJobs } = useDesk()
   const profile = state?.profile
-  const sample = state?.demo
   const dna = (state?.dnAs ?? []).find(row => row.id === state?.activeDnaId) ?? state?.dnAs?.[0] ?? null
   const status = aiStatus({ state, model, modelOk, dnaJobs })
   const openIdeas = (state?.ideas ?? []).filter(row => row.status === 'open').length
@@ -122,7 +121,6 @@ function Rail({ onCommand }) {
       </div>
 
       <div className="gz-rail-foot">
-        {sample ? <span className="gz-sample-chip" title="当前包含示例内容，可在设置里开始自己的账号">示例数据</span> : null}
         <button type="button" className="gz-rail-button" onClick={() => setView('settings')}>
           <Icon name="settings" size={15} />
           <span>设置与模型</span>

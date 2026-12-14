@@ -5,10 +5,24 @@ import { join } from 'node:path'
 import { newId } from './ops.js'
 import { corpusRoot, exportsRoot, ensureDir, stamp, writeFileAtomic } from './store.js'
 import { analyzeArticle, aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
-import { distillStage, DNA_STAGES } from './dna-ai.js'
+import { distillStage, DNA_STAGES, summarizeProfile } from './dna-ai.js'
 import { localFallback } from './dna-ai.js'
 import { readCorpus, verifyQuotes } from './dna-read.js'
 import { inspectCorpusImages } from './dna-images.js'
+
+const STAGE_LABEL = { ...Object.fromEntries(DNA_STAGES.map(row => [row.key, row.label])), image: '配图抽样' }
+
+/** 给界面一句人话：几篇没读出结构、哪一层退回了本地统计。细节仍然放在 error 里。 */
+export function summarizeWarnings(rows) {
+  if (!rows.length) return null
+  const parts = []
+  const unread = rows.filter(row => row.stage === 'read' && row.message.startsWith('《'))
+  if (unread.length) parts.push(`${unread.length} 篇语料没读出结构`)
+  if (rows.some(row => row.stage === 'read' && !row.message.startsWith('《'))) parts.push('读稿没能用上模型')
+  const stages = [...new Set(rows.filter(row => row.stage !== 'read').map(row => row.stage))]
+  if (stages.length) parts.push(`${stages.map(key => STAGE_LABEL[key] ?? key).join('、')}退回了本地统计`)
+  return parts.join('；') || '这一轮有部分内容退回了本地统计'
+}
 
 function today() {
   return new Date().toISOString().slice(0, 10)
@@ -299,19 +313,41 @@ export class DnaRunner {
     return null
   }
 
-  async run(id) {
+  async run(id, { stages = null } = {}) {
     if (this.activeId) throw new Error('已有 DNA 正在蒸馏，请等它完成或先取消')
     const state = await this.store.read()
     const dna = state.dnAs.find(row => row.id === id)
     if (!dna) throw new Error('DNA 不存在')
     if (!(dna.sources ?? []).length) throw new Error('还没有语料，无法蒸馏')
+    // 只补点名的层：没点名的层原样留着，某一层失败不用把六层全烧一遍。
+    const plan = Array.isArray(stages) && stages.length
+      ? DNA_STAGES.filter(stage => stages.includes(stage.key))
+      : DNA_STAGES
+    if (!plan.length) throw new Error('没有指定要重蒸的层')
+    // 没重跑的层，之前记下的警告要留着，否则界面会显示成「全都好了」。
+    // 老记录没有 warnings 字段，只能从 error 文本（`l6: 模型返回的内容过短；…`）里还原。
+    const previous = Array.isArray(dna.warnings)
+      ? dna.warnings
+      : String(dna.error ?? '')
+        .split('；')
+        .map(row => {
+          const at = row.indexOf(':')
+          return at > 0
+            ? { stage: row.slice(0, at).trim(), message: row.slice(at + 1).trim() }
+            : { stage: '', message: row.trim() }
+        })
+        .filter(row => row.stage && row.message)
+    const kept = plan.length < DNA_STAGES.length
+      ? previous.filter(row => !plan.some(stage => stage.key === row.stage))
+      : []
     const job = {
       id,
       status: 'running',
       stage: null,
       index: 0,
-      total: DNA_STAGES.length,
-      warnings: [],
+      total: plan.length,
+      plan,
+      warnings: [...kept],
       error: null,
       controller: new AbortController(),
       startedAt: stamp(),
@@ -350,13 +386,13 @@ export class DnaRunner {
     const working = structuredClone(dna)
     let modelEngine = false
 
-    for (let index = 0; index < DNA_STAGES.length; index += 1) {
+    for (let index = 0; index < job.plan.length; index += 1) {
       if (job.controller.signal.aborted) {
         job.status = 'cancelled'
         await progress({ layers: working.layers, status: 'ready', progress: { stage: 'cancelled', index, total: job.total } })
         return
       }
-      const stage = DNA_STAGES[index]
+      const stage = job.plan[index]
       job.stage = stage.key
       job.index = index
       await progress({
@@ -376,9 +412,8 @@ export class DnaRunner {
             analyses,
             existing,
             signal: job.controller.signal,
-            onProgress: async ({ profile, done, total, error, cached, source }) => {
+            onProgress: async ({ profile, done, total, cached }) => {
               if (profile?.sourceId) working.profiles = { ...(working.profiles ?? {}), [profile.sourceId]: profile }
-              if (error) job.warnings.push({ stage: 'read', message: `《${source?.title || source?.name || ''}》${error.message}` })
               job.read = { done, total, cached: Boolean(cached) }
               await progress({
                 progress: {
@@ -451,6 +486,43 @@ export class DnaRunner {
         }
         continue
       }
+      if (stage.key === 'profile') {
+        // 领域与读者不再让人手填：选题层刚蒸完，正好拿它的产物归纳一次。
+        try {
+          const result = await summarizeProfile(this.ctx, working, { signal: job.controller.signal })
+          if (result.niche) working.niche = result.niche
+          if (result.audience) working.audience = result.audience
+          working.profileModel = result.model
+          working.profileAt = stamp()
+          modelEngine = true
+          await progress({
+            niche: working.niche,
+            audience: working.audience,
+            profileModel: working.profileModel,
+            profileAt: working.profileAt,
+            progress: {
+              stage: 'profile',
+              label: `归纳领域与读者：${working.niche || '—'}${working.audience ? ` · ${working.audience}` : ''}`,
+              index: index + 1,
+              total: job.total,
+              startedAt: job.startedAt,
+              model: result.model,
+            },
+          })
+        } catch (error) {
+          if (job.controller.signal.aborted) {
+            job.status = 'cancelled'
+            await progress({ status: 'ready', progress: { stage: 'cancelled', index, total: job.total } })
+            return
+          }
+          // 归纳不出来不该让整轮失败：保留原值，界面上标一句待归纳。
+          job.warnings.push({ stage: 'profile', message: error.message })
+          await progress({
+            progress: { stage: 'profile', label: '领域与读者没能归纳出来', index: index + 1, total: job.total, startedAt: job.startedAt },
+          })
+        }
+        continue
+      }
       try {
         const result = await distillStage(this.ctx, working, stage.key, { signal: job.controller.signal })
         const updatedAt = stamp()
@@ -499,13 +571,18 @@ export class DnaRunner {
       }
     }
 
-    working.engine = modelEngine ? 'model' : 'local'
+    // 只补几层时，之前用模型蒸出来的结论仍然算数。
+    const keptModel = job.plan.length < DNA_STAGES.length && dna.engine === 'model'
+    working.engine = modelEngine || keptModel ? 'model' : 'local'
     working.readAt = stamp()
     working.status = 'ready'
     working.stale = false
     working.completedAt = stamp()
     working.progress = { stage: 'done', index: job.total, total: job.total, finishedAt: stamp() }
+    working.warnings = job.warnings
     working.error = job.warnings.length ? job.warnings.map(row => `${row.stage}: ${row.message}`).join('；') : null
+    working.warn = summarizeWarnings(job.warnings)
+    working.failedStages = [...new Set(job.warnings.map(row => row.stage).filter(Boolean))]
     await this.refreshAnalysis(working)
     await store.mutate('完成写作 DNA 蒸馏', state => {
       const index = state.dnAs.findIndex(row => row.id === working.id)

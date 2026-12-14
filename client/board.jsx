@@ -1,0 +1,92 @@
+import React from 'react'
+import { loadBoard } from './desk.js'
+import { Icon } from './ui.jsx'
+
+const PAGE_SIZE = 10
+
+export function Board({ sources, ideas, onTake }) {
+  const [id, setId] = React.useState(sources[0]?.id)
+  const [boards, setBoards] = React.useState(new Map())
+  const [saving, setSaving] = React.useState('')
+  const active = sources.find(row => row.id === id)
+  const board = boards.get(id)
+
+  // 每个榜单独保存请求状态和页码，慢请求只更新自己的榜。
+  const update = React.useCallback((key, patch) => {
+    setBoards(current => new Map(current).set(key, patch.items ? patch : { ...current.get(key), ...patch }))
+  }, [])
+  const refresh = React.useCallback(() => {
+    update(id, { loading: true, error: '' })
+    loadBoard(id).then(data => update(id, { ...data, page: 1, loading: false }))
+      .catch(error => update(id, { error: error.message, loading: false }))
+  }, [id, update])
+
+  React.useEffect(() => {
+    if (id && !board) refresh()
+  }, [board, id, refresh])
+
+  if (!active) return <div className="gz-radar gz-board-note">还没有启用的榜单，点「管理热源」选择要看的平台。</div>
+
+  const { items = [], page = 1, loading, error, fetchedAt, total } = board ?? {}
+  const pages = Math.ceil(items.length / PAGE_SIZE)
+  const start = (page - 1) * PAGE_SIZE
+  const save = async row => {
+    setSaving(row.title)
+    try {
+      await onTake({ title: row.title, source: active.name })
+    } finally {
+      setSaving('')
+    }
+  }
+
+  return <>
+    <nav className="gz-dirs gz-board-dirs" aria-label="选择榜单">
+      {sources.map(source => (
+        <button key={source.id} type="button" aria-pressed={source.id === id}
+          className={source.id === id ? 'is-on' : ''} onClick={() => setId(source.id)}>
+          {source.name}
+        </button>
+      ))}
+    </nav>
+    <section className="gz-radar gz-board" aria-label={active.name}>
+      <div className="gz-brief-head">
+        <div className="gz-brief-meta" role="status">
+          <b>{active.name}</b>
+          <span>{!board || loading ? '正在读取…' : board.preview ? '仅显示试抓样本' : fetchedAt
+            ? `${total > items.length ? '前' : '共'} ${items.length} 条 · ${new Date(fetchedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新`
+            : ''}</span>
+        </div>
+        <button type="button" className="gz-btn is-small" disabled={!board || loading} onClick={refresh}>
+          <Icon name="refresh" size={13} />{error ? '重试' : '刷新'}
+        </button>
+      </div>
+      {board?.notice && <p className="gz-board-note">{board.notice}</p>}
+      {error && <p className="gz-board-note" role="alert">{error}{items.length ? '，当前显示上次的结果。' : ''}</p>}
+      {board && !loading && !error && !items.length && <p className="gz-board-note">暂时没有可读的条目，换个榜单或稍后刷新。</p>}
+      {items.slice(start, start + PAGE_SIZE).map((row, index) => {
+        const saved = ideas.some(idea => idea.title === row.title)
+        return (
+          <div className="gz-board-row" key={row.rank ?? index}>
+            <b className={row.rank <= 3 ? 'is-top' : ''}>{row.rank ?? '·'}</b>
+            <div>
+              {/^https?:\/\//i.test(row.link)
+                ? <a href={row.link} target="_blank" rel="noopener noreferrer">{row.title} ↗</a>
+                : row.title}
+            </div>
+            <small>{row.heat}</small>
+            <button type="button" className="gz-take is-go" disabled={saved || !!saving} onClick={() => save(row)}>
+              {saved ? '已收录' : saving === row.title ? '收录中…' : '收进选题池'}
+            </button>
+          </div>
+        )
+      })}
+      {pages > 1 && (
+        <nav className="gz-board-pages" aria-label="榜单分页">
+          <button type="button" className="gz-btn is-small" disabled={page === 1} onClick={() => update(id, { page: page - 1 })}>上一页</button>
+          <span aria-live="polite">第 {page} / {pages} 页</span>
+          <button type="button" className="gz-btn is-small" disabled={page === pages} onClick={() => update(id, { page: page + 1 })}>下一页</button>
+        </nav>
+      )}
+    </section>
+  </>
+}

@@ -11,7 +11,7 @@ import { renderDocument, renderHtmlBody, renderWechatArticle, plainText, escapeH
 
 const run = promisify(execFile)
 
-const LAYER_FILES = {
+export const LAYER_FILES = {
   l1: '01-语言DNA.md',
   l2: '02-文章结构模板.md',
   l3: '03-选题逻辑.md',

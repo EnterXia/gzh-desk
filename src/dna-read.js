@@ -196,6 +196,18 @@ function parseProfileText(text) {
   return JSON.parse(body.slice(start, end + 1))
 }
 
+const STRICT_TAIL = '\n\n只输出 JSON 本体：不要解释、不要前言、不要代码块标记。'
+
+/** 读一篇里的某一块：模型写坏 JSON 时换更硬的指令再要一次，仍然不行才算这块失败。 */
+async function readJson(ctx, request) {
+  try {
+    return await callJson(ctx, request)
+  } catch (error) {
+    if (request.signal?.aborted) throw error
+    return callJson(ctx, { ...request, user: `${request.user}${STRICT_TAIL}` })
+  }
+}
+
 /** 读一篇（必要时分块多次调用），返回合并后的档案。 */
 export async function readSource(ctx, { dna, source, text, analysis, signal }) {
   const chunks = chunkText(text)
@@ -204,7 +216,7 @@ export async function readSource(ctx, { dna, source, text, analysis, signal }) {
   let model = ''
   for (let index = 0; index < chunks.length; index += 1) {
     const prompt = readPrompt({ dna, source, text: chunks[index], analysis, part: index + 1, parts: chunks.length })
-    const { data, model: used } = await callJson(ctx, {
+    const { data, model: used } = await readJson(ctx, {
       ...prompt,
       role: 'dna',
       maxTokens: 2200,

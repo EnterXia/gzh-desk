@@ -1,12 +1,20 @@
-// 写作台：左边结构，中间正文，右边助手。默认自动保存，发布前再做一次检查。
+import { articleDna, hasStyle } from '../shared/writing-style.js'
+// 视图切换只改变显示区域。协作、自动保存和正文选区都保留在同一篇稿件内。
 import React from 'react'
+import { Office } from './office.jsx'
+import { Editorial } from './editorial.jsx'
+import { compose } from './compose.js'
+
+import { adoptDraft, applyEvent, restartFinalization, teamFor } from './pipeline.js'
+import { journal } from './journal.js'
+const AUTO_KEY = 'media-desk.autoCompose'
 import { outlineOf, renderWechatBody, wordCount } from '../shared/markdown.js'
 import {
   chatTurn, copyArticle, createArticle, dispatchOps, exportArticle, openArticle, openDna,
   patchArticle, setView, toast, uploadImage, useDesk,
 } from './desk.js'
 import { Empty, Icon, IconButton, Modal, Spinner, StatusPill } from './ui.jsx'
-import { formatDate, readingTime, statusMeta } from './format.js'
+import { formatDate, readingTime, relativeDate, statusMeta } from './format.js'
 
 function NoArticle() {
   const { state } = useDesk()
@@ -22,12 +30,12 @@ function NoArticle() {
     }
   }
   return (
-    <div className="gz-page">
+    <div className="gz-page gz-write-start">
       <div className="gz-write-empty">
         <div className="gz-write-intro">
           <span className="gz-eyebrow">写作台</span>
-          <h1>先选一篇稿子</h1>
-          <p>写作台一次只服务一篇文章。你可以从文章库打开，或者现在新建一篇。</p>
+          <h1>AI 编辑部</h1>
+          <p>新建一篇稿件，或从选题池选一个题目交给编辑部。</p>
           <div className="gz-write-actions">
             <button type="button" className="gz-btn is-primary" onClick={create} disabled={busy}><Icon name="plus" size={16} />{busy ? '创建中…' : '新建文章'}</button>
             <button type="button" className="gz-btn" onClick={() => setView('ideas')}>从选题挑一篇</button>
@@ -44,14 +52,8 @@ function NoArticle() {
             </div>
           ) : null}
         </div>
-        <aside className="gz-write-guide">
-          <span className="gz-write-guide-kicker">一篇稿子的路径</span>
-          <ol>
-            <li><b>01</b><span><strong>选题</strong><small>先写下判断，标题最后再想。</small></span></li>
-            <li><b>02</b><span><strong>初稿</strong><small>按写作 DNA 起草，再逐段改到像你。</small></span></li>
-            <li><b>03</b><span><strong>发布检查</strong><small>格式、摘要、封面，复制进公众号后台。</small></span></li>
-          </ol>
-          <p className="gz-write-guide-note">AI 不会自动改稿，每一步都由你按下去。</p>
+        <aside className="gz-empty-office">
+          <Office team={teamFor('standard')} steps={{}} focus={-1} round={0} select={create} />
         </aside>
       </div>
     </div>
@@ -75,32 +77,75 @@ function OutlineList({ body, onJump }) {
   )
 }
 
-function AssistantCard({ article, dna, suggestion, onApply, onDiscard }) {
-  if (!suggestion) {
+// 四件事各留一份结果：打开文章就能看见上次生成的，想换一版再点「重新生成」。
+const ASSIST_TABS = [
+  { key: 'outline', label: '结构', icon: 'layers', hint: '先出方案：中心句、小标题顺序、还要补哪些材料' },
+  { key: 'title', label: '标题', icon: 'heading', hint: '按五个方向各给一个标题' },
+  { key: 'digest', label: '摘要', icon: 'quote', hint: '三版 120 字以内的分享文案' },
+  { key: 'draft', label: '初稿', icon: 'write', hint: '按当前结构展开成一篇' },
+]
+
+const ASSIST_TITLES = { outline: '写作方案', title: '标题候选', digest: '摘要候选', draft: '初稿' }
+
+function AssistantCard({ article, task, onTask, suggestion, onApply, onClear, onAsk }) {
+  const stored = article.assist ?? {}
+  const live = suggestion && suggestion.task === task ? suggestion : null
+  const entry = live ?? stored[task] ?? null
+  const tab = ASSIST_TABS.find(row => row.key === task) ?? ASSIST_TABS[0]
+  const pending = Boolean(entry?.busy)
+  const again = <button type="button" className="gz-btn is-small" onClick={() => onAsk(task)} disabled={pending}>重新生成</button>
+  const tabs = (
+    <div className="gz-assist-switch" role="tablist">
+      {ASSIST_TABS.map(row => (
+        <button
+          type="button"
+          key={row.key}
+          role="tab"
+          aria-selected={row.key === task}
+          className={row.key === task ? 'is-on' : ''}
+          onClick={() => onTask(row.key)}
+        >
+          <Icon name={row.icon} size={14} />{row.label}
+          {stored[row.key] ? <i className="gz-assist-dot" aria-hidden="true" /> : null}
+        </button>
+      ))}
+    </div>
+  )
+  if (!entry) {
     return (
-      <div className="gz-assist-intro">
-        <span className="gz-assist-mark"><Icon name="spark" size={18} /></span>
-        <h3>先想清楚，再写长</h3>
-        <p>我可以帮你出结构、起标题、写摘要，也可以在你卡住时接着写。所有建议都不会自动覆盖正文。</p>
-        <div className="gz-assist-quick">
-          <button type="button" onClick={() => onApply('outline')}><Icon name="layers" size={14} />生成结构</button>
-          <button type="button" onClick={() => onApply('title')}><Icon name="heading" size={14} />起标题</button>
-          <button type="button" onClick={() => onApply('digest')}><Icon name="quote" size={14} />写摘要</button>
-          <button type="button" onClick={() => onApply('draft')}><Icon name="write" size={14} />写初稿</button>
+      <div className="gz-assist-card">
+        {tabs}
+        <div className="gz-assist-intro">
+          <span className="gz-assist-mark"><Icon name="spark" size={18} /></span>
+          <h3>还没有生成过{tab.label}</h3>
+          <p>{tab.hint}。生成一次就留在这里，下次打开直接看到，不会自动覆盖正文。</p>
+          <div className="gz-assist-quick">
+            <button type="button" onClick={() => onAsk(task)}><Icon name={tab.icon} size={14} />生成{tab.label}</button>
+          </div>
         </div>
       </div>
     )
   }
-  if (suggestion.busy) {
-    return <div className="gz-assist-loading"><Spinner label={suggestion.label || '正在想…'} /><p>这一步会读你的 DNA 和正文，通常需要十几秒。</p></div>
+  if (pending) {
+    return (
+      <div className="gz-assist-card">
+        {tabs}
+        <div className="gz-assist-loading"><Spinner label={entry.label || '正在想…'} /><p>这一步会读你的 DNA 和正文，通常需要十几秒。</p></div>
+      </div>
+    )
   }
-  const { task, data, text, engine, warning, messages } = suggestion
+  const { data, text, engine, warning, model, at } = entry
   return (
-    <div className="gz-suggestion">
-      <header>
-        <span>{task === 'outline' ? '写作方案' : task === 'title' ? '标题候选' : task === 'digest' ? '摘要候选' : task === 'chat' ? '助手回复' : task === 'draft' ? '初稿' : task === 'polish' ? '润色结果' : '续写'}</span>
-        {engine === 'local' ? <em>本地兜底</em> : <em><i />{suggestion.model || '模型'}</em>}
-      </header>
+    <div className="gz-assist-card">
+      {tabs}
+      <div className="gz-suggestion">
+        <header>
+          <span>
+            {ASSIST_TITLES[task] ?? '建议'}
+            {at ? <small className="gz-assist-stamp">{relativeDate(at)}生成</small> : null}
+          </span>
+          {engine === 'local' ? <em>本地兜底</em> : <em><i />{model || '模型'}</em>}
+        </header>
       {warning ? <p className="gz-warning"><Icon name="alert" size={14} />{warning}</p> : null}
       {task === 'outline' && data ? (
         <div className="gz-outline-result">
@@ -116,10 +161,10 @@ function AssistantCard({ article, dna, suggestion, onApply, onDiscard }) {
           {data.materials?.length ? <div className="gz-material-note"><span>需要你补的材料</span>{data.materials.map((row, index) => <p key={index}>· {row}</p>)}</div> : null}
           <div className="gz-suggestion-actions">
             <button type="button" className="gz-btn is-primary is-small" onClick={() => onApply('use-outline', data)}>采用这个结构</button>
-            <button type="button" className="gz-btn is-small" onClick={onDiscard}>收起</button>
+            {again}
           </div>
         </div>
-      ) : task === 'title' && data ? (
+      ) : task === 'title' && data?.titles ? (
         <div className="gz-option-list">
           {(data.titles ?? []).map((row, index) => (
             <button type="button" key={index} onClick={() => onApply('use-title', typeof row === 'string' ? row : row.title)}>
@@ -127,32 +172,27 @@ function AssistantCard({ article, dna, suggestion, onApply, onDiscard }) {
               {row.angle ? <small>{row.angle}{row.reason ? ` · ${row.reason}` : ''}</small> : null}
             </button>
           ))}
-          <button type="button" className="gz-linkbtn" onClick={onDiscard}>收起</button>
+          <div className="gz-suggestion-actions">{again}</div>
         </div>
-      ) : task === 'digest' && data ? (
+      ) : task === 'digest' && data?.options ? (
         <div className="gz-option-list">
           {(data.options ?? []).map((row, index) => (
             <button type="button" key={index} onClick={() => onApply('use-digest', row)}><span>{row}</span></button>
           ))}
-          <button type="button" className="gz-linkbtn" onClick={onDiscard}>收起</button>
-        </div>
-      ) : task === 'chat' && data ? (
-        <div className="gz-chat-reply">
-          <p>{data.reply}</p>
-          {data.title ? <button type="button" className="gz-chip" onClick={() => onApply('use-title', data.title)}>采用标题：{data.title}</button> : null}
-          {data.digest ? <button type="button" className="gz-chip" onClick={() => onApply('use-digest', data.digest)}>采用摘要：{data.digest}</button> : null}
-          {data.article ? <button type="button" className="gz-btn is-small" onClick={() => onApply('use-draft', data.article)}>用这版重写正文</button> : null}
+          <div className="gz-suggestion-actions">{again}</div>
         </div>
       ) : (
         <div className="gz-draft-result">
-          <pre>{text}</pre>
+          <pre>{text || '这一版没有留下内容，重新生成一次试试。'}</pre>
           <div className="gz-suggestion-actions">
-            <button type="button" className="gz-btn is-primary is-small" onClick={() => onApply('replace-draft', text)}>{task === 'polish' ? '替换正文' : task === 'continue' ? '追加到正文' : '替换正文'}</button>
-            {task === 'draft' || task === 'continue' ? <button type="button" className="gz-btn is-small" onClick={() => onApply('append-draft', text)}>追加到末尾</button> : null}
-            <button type="button" className="gz-btn is-small" onClick={onDiscard}>丢弃</button>
+            <button type="button" className="gz-btn is-primary is-small" onClick={() => onApply('replace-draft', text)}>替换正文</button>
+            <button type="button" className="gz-btn is-small" onClick={() => onApply('append-draft', text)}>追加到末尾</button>
+            {again}
+            <button type="button" className="gz-linkbtn" onClick={onClear}>清除</button>
           </div>
         </div>
       )}
+    </div>
     </div>
   )
 }
@@ -199,25 +239,117 @@ function PublishDialog({ article, body, words, onClose, onMark, onSave }) {
 function Editor({ article }) {
   const { state } = useDesk()
   const dnAs = state?.dnAs ?? []
-  const dna = dnAs.find(row => row.id === article.dnaId) ?? dnAs.find(row => row.id === state?.activeDnaId) ?? dnAs[0] ?? null
   const [title, setTitle] = React.useState(article.title)
   const [body, setBody] = React.useState(article.body)
   const [digest, setDigest] = React.useState(article.digest ?? '')
   const [column, setColumn] = React.useState(article.column ?? '')
   const [tags, setTags] = React.useState((article.tags ?? []).join('、'))
   const [dnaId, setDnaId] = React.useState(article.dnaId ?? '')
+  const dna = articleDna(state, { dnaId })
   const [preview, setPreview] = React.useState(false)
   const [publishing, setPublishing] = React.useState(false)
   const [saveState, setSaveState] = React.useState('saved')
   const [savedAt, setSavedAt] = React.useState(new Date(article.updatedAt))
   const [suggestion, setSuggestion] = React.useState(null)
+  // 打开文章时落在有结果的那一页：上次生成过的，先给人看。
+  const [task, setTask] = React.useState(() => ['outline', 'title', 'digest', 'draft'].find(key => article.assist?.[key]) ?? 'outline')
   const [messages, setMessages] = React.useState([])
   const [input, setInput] = React.useState('')
-  const [panel, setPanel] = React.useState('assistant')
-  const [assistantOpen, setAssistantOpen] = React.useState(false)
+  const [panel, setPanel] = React.useState('team')
+  const [info, setInfo] = React.useState(false)
   const [busy, setBusy] = React.useState('')
   const [uploading, setUploading] = React.useState(false)
+  const [assistDirection, setAssistDirection] = React.useState('')
   const [direction, setDirection] = React.useState('')
+  const [session,setSession] = React.useState({steps:{}})
+  const [loaded,setLoaded] = React.useState(false)
+  const [prefs,setPrefs] = React.useState(() => {
+    try {
+      const { mode = 'standard', manual = false } = JSON.parse(localStorage.getItem(AUTO_KEY+'.prefs')) ?? {}
+      return { mode, manual }
+    }
+    catch { return {mode:'standard'} }
+  })
+  const configure = patch => {
+    const next = {...prefs,...patch}
+    setPrefs(next)
+    try { localStorage.setItem(AUTO_KEY+'.prefs',JSON.stringify(next)) } catch {}
+  }
+  const revision = JSON.stringify([article.updatedAt, dna?.id, dna?.updatedAt])
+  React.useEffect(() => {
+    let alive = true
+    journal(article.id).then(data => {
+      if (alive && data?.schema === 1) setSession(data)
+    }).catch(()=>toast('本机无法读取协作记录','warn')).finally(()=>{ if (alive) setLoaded(true) })
+    return () => { alive=false }
+  },[article.id])
+  const warned = React.useRef(false)
+  React.useEffect(() => {
+    if (!session.phase) return
+    const snapshot = ['running','saving'].includes(session.phase) ? {...session,phase:'stopped'} : session
+    journal(article.id,snapshot).catch(()=>{
+      if (!warned.current) toast('本机无法保存协作记录，关闭前请保留成稿','warn')
+      warned.current=true
+    })
+  },[article.id,session])
+  const activeRun = React.useRef(null)
+  React.useLayoutEffect(() => () => { activeRun.current?.abort() },
+    [article.id, article.updatedAt, title, body, digest, column, tags, dnaId, dna?.id, dna?.updatedAt])
+
+  const acceptCurrent = async () => {
+    if (busy || !loaded || saveState !== 'saved') return
+    setBusy('adopt')
+    try {
+      await dispatchOps([adoptDraft(article, session, revision)], { label: '采用本轮正文' })
+      setSession(prev => ({ ...prev, phase: 'done', checkpoint: null, error: null }))
+      setSuggestion(null)
+      toast('已写入正文，标题和摘要未变，可撤销')
+    } catch (err) {
+      toast(err.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const generateArticle = async (resume = false, keepBody = false, finishOnly = false) => {
+    if (busy || !loaded || saveState !== 'saved' || (resume && revision !== session.revision)) return
+    const run = new AbortController()
+    const base = finishOnly ? restartFinalization(session, revision) : resume ? session : {
+      schema:1, steps:{}, revision, ...prefs, approved:[],
+      direction:direction.trim(),
+    }
+    const approved = base.checkpoint ? [...base.approved,base.checkpoint] : base.approved
+    const keepRound = keepBody ? base.round ?? 0 : base.keepRound
+    setSession({...base,approved,keepRound,phase:'running',checkpoint:null,error:null})
+    activeRun.current = run
+    setBusy('compose')
+    setSuggestion(null)
+    const setPhase = (phase,error,checkpoint) => setSession(prev => ({...prev,phase,error,checkpoint}))
+    try {
+      const ops = await compose(article,base.direction,payload=>chatTurn(payload,run.signal),event=>{
+        run.signal.throwIfAborted()
+        setSession(prev=>applyEvent(prev,event))
+      },{ mode:base.mode, manual:base.manual, approved, keepRound, finishOnly:base.finishOnly, resume:base.steps, signal:run.signal })
+      run.signal.throwIfAborted()
+      activeRun.current = null
+      setPhase('saving')
+      await dispatchOps(ops, { label: base.finishOnly ? '补跑定稿' : '一键成文' })
+      setPhase('done')
+      setTask('title')
+      toast(base.finishOnly ? '标题和摘要已更新，正文未改动' : '标题、摘要和正文已写入，可撤销')
+    } catch (error) {
+      if (run.signal.aborted) {
+        setPhase('stopped')
+        toast('协作已停止，未写入成稿')
+      } else {
+        if (error.checkpoint) setPhase('paused',null,error.checkpoint)
+        else setPhase('error', error.message)
+      }
+    } finally {
+      activeRun.current = null
+      setBusy('')
+    }
+  }
   const textarea = React.useRef(null)
   const fileInput = React.useRef(null)
   const coverInput = React.useRef(null)
@@ -319,17 +451,25 @@ function Editor({ article }) {
     setSavedAt(new Date())
   }
 
+  // 等正文挂载、稿件信息弹窗关闭后再恢复光标，预览页也能直接跳转。
+  const pendingJump = React.useRef(null)
   const jump = text => {
-    const index = body.indexOf(text)
-    if (index < 0 || !textarea.current) return
+    pendingJump.current = text
+    setInfo(false)
+    setPanel('editor')
     setPreview(false)
-    requestAnimationFrame(() => {
-      textarea.current.focus()
-      textarea.current.setSelectionRange(index, index + text.length)
-      const ratio = index / Math.max(1, body.length)
-      textarea.current.scrollTop = ratio * textarea.current.scrollHeight
-    })
   }
+  React.useLayoutEffect(() => {
+    if (info || preview || panel !== 'editor' || !pendingJump.current) return
+    const text = pendingJump.current
+    pendingJump.current = null
+    const el = textarea.current
+    const index = body.indexOf(text)
+    if (!el || index < 0) return
+    el.focus()
+    el.setSelectionRange(index, index + text.length)
+    el.scrollTop = index / Math.max(1, body.length) * el.scrollHeight
+  }, [body, info, panel, preview])
 
   const wrap = (before, after, fallback) => {
     const el = textarea.current
@@ -396,7 +536,7 @@ function Editor({ article }) {
         task,
         message: overrides.message ?? input,
         history: messages.map(row => ({ role: row.role, text: row.text })),
-        direction: overrides.direction ?? direction,
+        direction: overrides.direction ?? assistDirection,
         outline: overrides.outline,
       })
       setSuggestion({ ...data, task })
@@ -404,12 +544,38 @@ function Editor({ article }) {
         const reply = data.data?.reply || data.raw || '（没有返回内容）'
         setMessages(rows => [...rows, { role: 'user', text: overrides.message ?? input }, { role: 'assistant', text: reply }])
         setInput('')
+      } else {
+        // 存下来：下次打开这篇文章直接看到这一版，而不是又跑一次模型。
+        try {
+          await dispatchOps([{
+            type: 'article.assist',
+            id: article.id,
+            task,
+            entry: { engine: data.engine, model: data.model, warning: data.warning, data: data.data, text: data.text },
+          }], { label: '保存助手结果' })
+        } catch (error) {
+          toast(error.message, 'error')
+        }
       }
     } catch (error) {
       toast(error.message, 'error')
       setSuggestion(null)
     } finally {
       setBusy('')
+    }
+  }
+
+  const askTask = next => {
+    setTask(next)
+    return ask(next)
+  }
+
+  const clearAssist = async () => {
+    try {
+      await dispatchOps([{ type: 'article.assist', id: article.id, task, entry: null }], { label: '清除助手结果' })
+      setSuggestion(null)
+    } catch (error) {
+      toast(error.message, 'error')
     }
   }
 
@@ -420,10 +586,14 @@ function Editor({ article }) {
   }
 
   const applySuggestion = async (action, payload) => {
-    if (action === 'outline') return ask('outline')
-    if (action === 'title') return ask('title')
-    if (action === 'digest') return ask('digest')
-    if (action === 'draft') return ask('draft')
+    // 初稿一旦进了正文，就把那一份存稿清掉：两份一模一样的正文只会让人分不清哪份是新的。
+    const dropDraft = () => {
+      dispatchOps([{ type: 'article.assist', id: article.id, task: 'draft', entry: null }], { label: '清除助手结果' }).catch(() => {})
+    }
+    if (['use-outline', 'replace-draft', 'append-draft', 'use-draft'].includes(action)) {
+      setPreview(false)
+      setPanel('editor')
+    }
     if (action === 'use-outline') {
       const headings = (payload.structure ?? []).map(row => `## ${row.heading}\n\n`).join('\n')
       if (!body.trim()) setBody(`${headings}\n`)
@@ -445,18 +615,21 @@ function Editor({ article }) {
     if (action === 'replace-draft') {
       setBody(String(payload))
       setSuggestion(null)
+      dropDraft()
       toast('正文已替换，可撤销找回')
       return
     }
     if (action === 'append-draft') {
       setBody(`${body.replace(/\s+$/, '')}\n\n${String(payload)}`)
       setSuggestion(null)
+      dropDraft()
       toast('已追加到正文末尾')
       return
     }
     if (action === 'use-draft') {
       setBody(String(payload))
       setSuggestion(null)
+      dropDraft()
       toast('正文已替换')
     }
   }
@@ -488,65 +661,112 @@ function Editor({ article }) {
   }
 
   return (
-    <div className="gz-write">
-      <div className="gz-write-left">
+    <div className="gz-write" data-view={panel}>
+      <div className="gz-studio-bar">
         <div className="gz-write-switcher">
-          <select value={article.id} title={article.title} onChange={event => openArticle(event.target.value)} aria-label="切换文章">
-            {state.articles.map(row => <option key={row.id} value={row.id}>{row.title || '未命名'}</option>)}
+          <Icon name="articles" size={16} />
+          <select value="" title={article.title} onChange={event => openArticle(event.target.value)} aria-label="切换文章">
+            <option value="" disabled hidden>切换文章</option>
+            {state.articles.map(row => <option key={row.id} value={row.id}>{row.id === article.id ? '✓ ' : ''}{row.title || '未命名'}</option>)}
           </select>
           <IconButton icon="plus" label="新建文章" onClick={async () => { try { await createArticle({ title: '未命名文章', status: 'drafting' }) } catch (error) { toast(error.message, 'error') } }} />
         </div>
 
-        <div className="gz-write-section">
-          <div className="gz-write-section-head"><span>结构</span><em>{outlineOf(body).length} 节</em></div>
-          <OutlineList body={body} onJump={jump} />
-        </div>
+        <nav aria-label="写作视图">
+          {[
+            ['team', 'spark', '编辑部'],
+            ['editor', 'write', body.trim() ? '正文排版' : '手动起草'],
+            ['assistant', 'ideas', '写作助手'],
+          ].map(([key, icon, label]) => (
+            <button key={key} type="button" aria-pressed={panel === key} onClick={() => setPanel(key)}>
+              <Icon name={icon} size={15} />{label}
+              {key === 'team' && busy === 'compose' && <i aria-label="协作中" />}
+              {key === 'editor' && words > 0 && <small>{words} 字</small>}
+            </button>
+          ))}
+        </nav>
+        <button type="button" className="gz-btn is-small" onClick={() => setInfo(true)}><Icon name="settings" size={14} />稿件信息</button>
+      </div>
+      {info && <Modal title="稿件信息" onClose={() => setInfo(false)} width={490}>
+        <div className="gz-write-left">
+          {body.trim() && <div className="gz-write-section">
+            <div className="gz-write-section-head"><span>结构</span><em>{outlineOf(body).length} 节</em></div>
+            <OutlineList body={body} onJump={jump} />
+          </div>}
 
-        <div className="gz-write-section">
-          <div className="gz-write-section-head"><span>文章信息</span></div>
-          <div className="gz-write-meta">
-            <label><span>栏目</span><input value={column} onChange={event => setColumn(event.target.value)} onBlur={saveTags} placeholder="观察 / 工具与方法" maxLength={40} /></label>
-            <label><span>标签</span><input value={tags} onChange={event => setTags(event.target.value)} onBlur={saveTags} placeholder="AI、工作流" /></label>
-            <label><span>DNA</span><select value={dnaId} onChange={event => { setDnaId(event.target.value); saveNow({ dnaId: event.target.value || null }) }}><option value="">跟随当前 DNA</option>{dnAs.map(row => <option key={row.id} value={row.id}>{row.name.replace(/ · 写作 DNA$/, '')}</option>)}</select></label>
-            <label className="is-block"><span>摘要</span><textarea rows={3} value={digest} onChange={event => setDigest(event.target.value)} onBlur={flush} maxLength={120} placeholder="分享卡片上的那段话" /></label>
-            <div className="gz-digest-count"><span className={digest.length > 120 ? 'is-bad' : ''}>{digest.length} / 120</span></div>
+          <div className="gz-write-section">
+            <div className="gz-write-section-head"><span>文章信息</span></div>
+            <div className="gz-write-meta">
+              <label><span>栏目</span><input value={column} onChange={event => setColumn(event.target.value)} onBlur={saveTags} placeholder="观察 / 工具与方法" maxLength={40} /></label>
+              <label><span>标签</span><input value={tags} onChange={event => setTags(event.target.value)} onBlur={saveTags} placeholder="AI、工作流" /></label>
+              <label><span>DNA</span><select value={dnaId} onChange={event => { setDnaId(event.target.value); saveNow({ dnaId: event.target.value || null }) }}><option value="">跟随当前 DNA</option>{dnAs.map(row => <option key={row.id} value={row.id}>{row.name.replace(/ · 写作 DNA$/, '')}</option>)}</select></label>
+              <label className="is-block"><span>摘要</span><textarea rows={3} value={digest} onChange={event => setDigest(event.target.value)} onBlur={flush} maxLength={120} placeholder="分享卡片上的那段话" /></label>
+              <div className="gz-digest-count"><span className={digest.length > 120 ? 'is-bad' : ''}>{digest.length} / 120</span></div>
+            </div>
+          </div>
+
+          <div className="gz-write-section">
+            <div className="gz-write-section-head"><span>封面</span><em>2.35 : 1</em></div>
+            <button type="button" className="gz-cover-upload" onClick={() => coverInput.current?.click()} disabled={uploading}>
+              {article.cover ? <img src={article.cover} alt="封面" /> : <span><Icon name="image" size={20} /><b>上传头图</b><small>建议 900 × 383</small></span>}
+              {uploading ? <i className="gz-cover-busy"><Spinner /></i> : null}
+            </button>
+            <input ref={coverInput} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={event => uploadCover(event.target.files?.[0])} />
+            {article.cover ? <button type="button" className="gz-linkbtn" onClick={() => dispatchOps([{ type: 'article.cover', id: article.id, cover: null }], { label: '移除封面' })}>移除封面</button> : null}
+            <p className="gz-hint">头图不会自动生成；上传后随文章一起导出到 images/。</p>
+          </div>
+
+          <div className="gz-write-left-foot">
+            <span>创建于 {formatDate(article.createdAt)}</span>
+            <span>最近保存 {formatDate(savedAt, true)}</span>
           </div>
         </div>
-
-        <div className="gz-write-section">
-          <div className="gz-write-section-head"><span>封面</span><em>2.35 : 1</em></div>
-          <button type="button" className="gz-cover-upload" onClick={() => coverInput.current?.click()} disabled={uploading}>
-            {article.cover ? <img src={article.cover} alt="封面" /> : <span><Icon name="image" size={20} /><b>上传头图</b><small>建议 900 × 383</small></span>}
-            {uploading ? <i className="gz-cover-busy"><Spinner /></i> : null}
-          </button>
-          <input ref={coverInput} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={event => uploadCover(event.target.files?.[0])} />
-          {article.cover ? <button type="button" className="gz-linkbtn" onClick={() => dispatchOps([{ type: 'article.cover', id: article.id, cover: null }], { label: '移除封面' })}>移除封面</button> : null}
-          <p className="gz-hint">头图不会自动生成；上传后随文章一起导出到 images/。</p>
-        </div>
-
-        <div className="gz-write-left-foot">
-          <span>创建于 {formatDate(article.createdAt)}</span>
-          <span>最近保存 {formatDate(savedAt, true)}</span>
-        </div>
-      </div>
-
-      <section className="gz-editor">
-        <header className="gz-editor-head">
-          <input className={`gz-title-input ${titleStatus}`} value={title} onChange={event => setTitle(event.target.value)} onBlur={flush} placeholder="工作标题" maxLength={120} aria-label="文章标题" />
-          <div className="gz-editor-meta">
-            <select value={article.status} onChange={async event => { try { await dispatchOps([{ type: 'article.update', id: article.id, patch: { status: event.target.value } }], { label: '修改文章状态' }) } catch (error) { toast(error.message, 'error') } }}>
-              {statusOptions.map(row => <option key={row.key} value={row.key}>{row.label}</option>)}
-            </select>
-            <span>{words} 字 · 约 {readingTime(words)} 分钟</span>
-            <span className={`gz-save-state is-${saveState}`}>{saveState === 'saving' ? '保存中…' : saveState === 'dirty' ? '未保存' : saveState === 'error' ? '保存失败' : '已保存'}</span>
-            <span className="gz-editor-spacer" />
-            <span className="gz-dna-badge" title={dna?.name || '未指定 DNA'}><Icon name="dna" size={13} />{dnaLabel}</span>
-            <button type="button" className={`gz-btn is-small ${assistantOpen ? 'is-ai' : ''}`} onClick={() => setAssistantOpen(value => !value)}><Icon name="spark" size={14} />助手</button>
+        <details><summary>查看 DNA 详情</summary>
+          <div className="gz-assist-dna">
+            {dna ? (
+              <>
+                <div className="gz-dna-mini">
+                  <span className="gz-dna-mini-mark"><Icon name="dna" size={18} /></span>
+                  <div><b>{dna.name}</b><small>{dna.sources.length} 篇语料 · {dna.quality?.passed ?? 0}/{dna.quality?.checks?.length ?? 5} 项通过</small></div>
+                </div>
+                <div className="gz-dna-mini-stats">
+                  <div><span>平均句长</span><b>{dna.stats?.avgSentence ?? '—'}</b></div>
+                  <div><span>短句占比</span><b>{dna.stats?.shortRatio != null ? `${Math.round(dna.stats.shortRatio)}%` : '—'}</b></div>
+                  <div><span>常用词</span><b>{dna.stats?.topWords?.slice(0, 3).map(row => row.word).join(' / ') || '—'}</b></div>
+                </div>
+                <p className="gz-muted">写作时会把六层 DNA 和 Writing-DNA 一起交给模型，只学写法，不搬事实。</p>
+                <button type="button" className="gz-btn is-small" onClick={() => openDna(dna.id)}>查看完整 DNA</button>
+              </>
+            ) : (
+              <Empty icon="dna" title="还没有可用的 DNA" text="先从历史文章里蒸馏一份，写作助手会明显更像你。" />
+            )}
+          </div>
+        </details>
+      </Modal>}
+      <header className="gz-editor-head">
+        <textarea rows={1} className={`gz-title-input ${titleStatus}`} value={title} onChange={event => setTitle(event.target.value.replace(/\n/g, ' '))} onBlur={flush} placeholder="工作标题" maxLength={120} aria-label="文章标题" />
+        <div className="gz-editor-meta">
+          <select value={article.status} onChange={async event => { try { await dispatchOps([{ type: 'article.update', id: article.id, patch: { status: event.target.value } }], { label: '修改文章状态' }) } catch (error) { toast(error.message, 'error') } }}>
+            {statusOptions.map(row => <option key={row.key} value={row.key}>{row.label}</option>)}
+          </select>
+          {words > 0 && <span>约 {readingTime(words)} 分钟</span>}
+          <span className={`gz-save-state is-${saveState}`}>{saveState === 'saving' ? '保存中…' : saveState === 'dirty' ? '未保存' : saveState === 'error' ? '保存失败' : '已保存'}</span>
+          <span className="gz-editor-spacer" />
+          <button type="button" className="gz-dna-badge" onClick={() => setInfo(true)} title={dna?.name || '选择 DNA'}><Icon name="dna" size={13} />{dnaLabel}</button>
+          {panel === 'editor' && body.trim() && <>
             <button type="button" className="gz-btn is-small" onClick={copy}><Icon name="copy" size={14} />复制</button>
             <button type="button" className="gz-btn is-small" onClick={async () => { await saveNow().catch(error => toast(error.message, 'error')); setPublishing(true) }}><Icon name="external" size={14} />发布</button>
-          </div>
-        </header>
+          </>}
+        </div>
+      </header>
 
+      <div className="gz-studio-team" hidden={panel !== 'team'}>
+        <Editorial styleName={hasStyle(dna) ? dnaLabel : null} session={session} acceptCurrent={acceptCurrent} start={generateArticle} prefs={prefs} configure={configure}
+          direction={direction} onDirection={setDirection}
+          canResume={revision===session.revision} disabled={!loaded || Boolean(busy)}
+          stop={() => activeRun.current?.abort()} saved={saveState === 'saved'} />
+      </div>
+      <section className="gz-editor" hidden={panel !== 'editor'}>
         {preview ? (
           <div className="gz-preview-wrap">
             <div className="gz-preview-head"><span>公众号预览</span><button type="button" className="gz-linkbtn" onClick={() => setPreview(false)}>回到编辑</button></div>
@@ -572,7 +792,7 @@ function Editor({ article }) {
             </div>
             <textarea
               ref={textarea}
-              className="gz-textarea"
+              className="gz-textarea" aria-label="文章正文"
               value={body}
               onChange={event => setBody(event.target.value)}
               onBlur={flush}
@@ -603,66 +823,43 @@ function Editor({ article }) {
         )}
       </section>
 
-      <aside className={`gz-assist ${assistantOpen ? 'is-open' : ''}`}>
-        <div className="gz-assist-tabs">
-          <button type="button" className={panel === 'assistant' ? 'is-on' : ''} onClick={() => setPanel('assistant')}><Icon name="spark" size={15} />写作助手</button>
-          <button type="button" className={panel === 'dna' ? 'is-on' : ''} onClick={() => setPanel('dna')}><Icon name="dna" size={15} />DNA</button>
-          <span style={{ flex: 1 }} />
-          <button type="button" aria-label="关闭助手" onClick={() => setAssistantOpen(false)}><Icon name="close" size={15} /></button>
+      <aside className="gz-assist" hidden={panel !== 'assistant'}>
+        <div className="gz-assist-scroll">
+          <AssistantCard
+            article={article}
+            task={task}
+            onTask={setTask}
+            suggestion={suggestion}
+            onApply={applySuggestion}
+            onAsk={askTask}
+            onClear={clearAssist}
+          />
+          {messages.length ? (
+            <div className="gz-chat-log">
+              {messages.map((row, index) => (
+                <div key={index} className={`gz-chat-msg is-${row.role}`}>
+                  <span>{row.role === 'user' ? '你' : '助手'}</span>
+                  <p>{row.text}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
-        {panel === 'assistant' ? (
-          <>
-            <div className="gz-assist-scroll">
-              <AssistantCard article={article} dna={dna} suggestion={suggestion} onApply={applySuggestion} onDiscard={() => setSuggestion(null)} />
-              {messages.length ? (
-                <div className="gz-chat-log">
-                  {messages.map((row, index) => (
-                    <div key={index} className={`gz-chat-msg is-${row.role}`}>
-                      <span>{row.role === 'user' ? '你' : '助手'}</span>
-                      <p>{row.text}</p>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-            <div className="gz-assist-composer">
-              <textarea
-                rows={3}
-                value={input}
-                onChange={event => setInput(event.target.value)}
-                onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }}
-                placeholder="问一句，或让助手改一段…"
-              />
-              <div className="gz-composer-foot">
-                <input value={direction} onChange={event => setDirection(event.target.value)} placeholder="这次的要求（可选）" aria-label="写作要求" />
-                <IconButton icon="send" label="发送" onClick={send} disabled={!input.trim() || Boolean(busy)} />
-              </div>
-              <small>Enter 发送 · Shift + Enter 换行</small>
-            </div>
-          </>
-        ) : (
-          <div className="gz-assist-dna">
-            {dna ? (
-              <>
-                <div className="gz-dna-mini">
-                  <span className="gz-dna-mini-mark"><Icon name="dna" size={18} /></span>
-                  <div><b>{dna.name}</b><small>{dna.sources.length} 篇语料 · {dna.quality?.passed ?? 0}/{dna.quality?.checks?.length ?? 5} 项通过</small></div>
-                </div>
-                <div className="gz-dna-mini-stats">
-                  <div><span>平均句长</span><b>{dna.stats?.avgSentence ?? '—'}</b></div>
-                  <div><span>短句占比</span><b>{dna.stats?.shortRatio != null ? `${Math.round(dna.stats.shortRatio)}%` : '—'}</b></div>
-                  <div><span>常用词</span><b>{dna.stats?.topWords?.slice(0, 3).map(row => row.word).join(' / ') || '—'}</b></div>
-                </div>
-                <p className="gz-muted">写作时会把六层 DNA 和 Writing-DNA 一起交给模型，只学写法，不搬事实。</p>
-                <button type="button" className="gz-btn is-small" onClick={() => openDna(dna.id)}>查看完整 DNA</button>
-              </>
-            ) : (
-              <Empty icon="dna" title="还没有可用的 DNA" text="先从历史文章里蒸馏一份，写作助手会明显更像你。" />
-            )}
+        <div className="gz-assist-composer">
+          <textarea
+            rows={3}
+            value={input}
+            onChange={event => setInput(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }}
+            placeholder="问一句，或让助手改一段…"
+          />
+          <div className="gz-composer-foot">
+            <input value={assistDirection} onChange={event => setAssistDirection(event.target.value)} placeholder="这次的要求（可选）" aria-label="写作要求" />
+            <IconButton icon="send" label="发送" onClick={send} disabled={!input.trim() || Boolean(busy)} />
           </div>
-        )}
+          <small>Enter 发送 · Shift + Enter 换行</small>
+        </div>
       </aside>
-
       {publishing ? <PublishDialog article={{ ...article, title, digest, cover: article.cover }} body={body} words={words} onClose={() => setPublishing(false)} onMark={markPublished} onSave={saveNow} /> : null}
     </div>
   )
