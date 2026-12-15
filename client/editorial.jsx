@@ -1,7 +1,13 @@
+import { styleText } from '../shared/style-text.js'
 import React from 'react'
 import { Icon } from './ui.jsx'
 
-import { Office } from './office.jsx'
+import { setView, toast } from './desk.js'
+import { SpecialistPanel, useSpecialists } from './specialists.jsx'
+import { Activity } from './activity.jsx'
+import { groupDesks } from './departments.js'
+import { DepartmentScene, DepartmentProfile } from './department.jsx'
+import { Office, scarves } from './office.jsx'
 import { authorDraft, needsFinalization, teamFor, modes } from './pipeline.js'
 
 function Record({ label, value }) {
@@ -42,7 +48,7 @@ function Exchange({ step, task, live, failure }) {
   return (
     <div className="gz-team-proof">
       <small>
-        {[step.model ?? attempts.at(-1)?.model, step.dna, new Date(step.started).toLocaleTimeString()]
+        {[step.model ?? attempts.at(-1)?.model, styleText(step.dna), new Date(step.started).toLocaleTimeString()]
           .filter(Boolean)
           .join(' · ')}
       </small>
@@ -105,130 +111,12 @@ function Clock({ start }) {
   )
 }
 
-// 圆心代表共享稿件。路径按同一坐标系绘制，缩放时始终连接角色中心。
-const hub = [160, 178]
-function route([x, y], back) {
-  const mid = [(x + 160) / 2 + (178 - y) * 0.14, (y + 178) / 2 + (x - 160) * 0.14]
-  return 'M' + (back ? [x, y] : hub) + ' Q' + mid + ' ' + (back ? hub : [x, y])
-}
-
-function Signal({ path, back, delay }) {
-  return (
-    <g
-      className="gz-signal"
-      opacity="0"
-      style={{
-        offsetPath: 'path("' + path + '")',
-        animationDelay: delay + 's',
-        animationDuration: back ? '.68s' : '1.85s',
-        animationIterationCount: back ? 1 : 'infinite',
-      }}
-    >
-      <ellipse cx="-6" rx="10" ry="2.2" fill="currentColor" opacity=".36" />
-      <circle r="10" fill="currentColor" opacity=".16" />
-      <circle r="6" fill="currentColor" opacity=".42" />
-      <circle r="3.5" fill="white" stroke="currentColor" strokeWidth="1.5" />
-    </g>
-  )
-}
-
-function Network({ team, steps, phase, focus, select, round }) {
-  const points = team.map((_, i) => {
-    const angle = (i * 2 * Math.PI) / team.length
-    return [160 + 119 * Math.sin(angle), 178 - 139 * Math.cos(angle)]
-  })
-  const state = (id) =>
-    steps[id]?.failure
-      ? 'halt'
-      : steps[id]?.ended
-        ? steps[id].response?.blockers?.length
-          ? 'return'
-          : 'done'
-        : !steps[id]
-          ? 'wait'
-          : phase === 'running'
-            ? 'live'
-            : 'halt'
-  return (
-    <div className="gz-network" role="group" aria-label="稿件流转，选择角色查看详情">
-      <svg className="gz-routes" viewBox="0 0 320 372" aria-hidden="true">
-        <ellipse cx="160" cy="178" rx="119" ry="139" fill="none" stroke="#b3c9e5" strokeDasharray="1 5" />
-        {team.map(([id], i) => {
-          const mode = state(id)
-          const path = route(points[i], false)
-          const returning =
-            ['return', 'done'].includes(mode) &&
-            Date.now() - steps[id].ended < 850 &&
-            ['running', 'saving', 'done'].includes(phase)
-          return (
-            <g key={id} data-mode={mode}>
-              <path d={path} stroke="currentColor" fill="none" strokeWidth={mode === 'live' ? 2 : 1.3} />
-              {mode === 'live' && (
-                <svg key={steps[id].started} width="320" height="372">
-                  <Signal path={path} delay={i ? 0.54 : 0} />
-                  <Signal path={path} delay={i ? 1.46 : 0.92} />
-                </svg>
-              )}
-              {returning && (
-                <svg key={'back' + steps[id].ended} width="320" height="372">
-                  <Signal path={route(points[i], true)} back delay={0} />
-                </svg>
-              )}
-            </g>
-          )
-        })}
-      </svg>
-      <button
-        type="button"
-        className="gz-orb gz-hub"
-        onClick={() => select(null)}
-        aria-label="跟随当前进度"
-        title="跟随当前进度"
-      >
-        <span className="gz-sphere">
-          <Icon name="articles" size={24} />
-        </span>
-        <span className="gz-orb-label">
-          阿 Q <b>V{round + 1}</b>
-        </span>
-      </button>
-      {team.map(([id, name, icon], i) => {
-        const mode = state(id)
-        const [x, y] = points[i]
-        return (
-          <button
-            type="button"
-            key={id}
-            data-mode={mode}
-            className="gz-orb"
-            aria-label={
-              name +
-              '，' +
-              { return: '退回', live: '工作中', done: '已交稿', halt: '已中断', wait: '等待中' }[mode]
-            }
-            aria-pressed={focus === i}
-            onClick={() => select(i)}
-            style={{ left: x / 3.2 + '%', top: y / 3.72 + '%' }}
-          >
-            <span className="gz-sphere">
-              <Icon name={icon} size={19} />
-            </span>
-            <span className="gz-orb-label">
-              {name}
-              <i>{mode === 'done' ? '✓' : mode === 'return' ? '↩' : mode === 'halt' ? '!' : ''}</i>
-            </span>
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
 export function Editorial({
+  articles, current, inspect, showHistory, startWithSource,
   session,
   styleName,
   direction,
-  onDirection,
+  onDirection, allowSearch, setAllowSearch,
   acceptCurrent,
   start,
   stop,
@@ -241,18 +129,24 @@ export function Editorial({
   const { steps, phase, error, round = 0 } = session
   const running = phase === 'running'
   const saving = phase === 'saving'
-  const team = teamFor(session.mode ?? prefs.mode, steps)
+  const members = teamFor(session.mode ?? prefs.mode, steps)
+  const team = [...members, ['chief','阿 Q · 派工','根据作者要求安排分工'], ['decision','阿 Q · 审稿决定','汇总审稿意见，决定是否修订']]
+  const [brief,setBrief] = React.useState('')
   const working = team.filter(([id]) => steps[id] && !steps[id].ended && !steps[id].failure)
   const [pinned, pin] = React.useState(null)
   const [version, setVersion] = React.useState(null)
-  const [office, setOffice] = React.useState(() => {
-    try {
-      return localStorage.getItem('media-desk.view') !== 'graph'
-    } catch {
-      return true
-    }
-  })
-  const Scene = office ? Office : Network
+  const [expanded, expand] = React.useState(false)
+  const [history, setHistory] = React.useState(showHistory)
+  React.useEffect(() => {
+    if (running || saving || phase === 'paused' || phase === 'blocked') setHistory(false)
+  }, [phase])
+  const station = useSpecialists(members)
+  const [overview, showLead] = React.useState(false)
+  const [departmentId, enter] = React.useState(null)
+  const departments = groupDesks(station.desks)
+  const department = departments.find(row => row.id === departmentId)
+  const locked = disabled || !saved
+  const choose = value => { showLead(false); setHistory(value); station.select(null) }
   const dialog = React.useRef(null)
   const follow =
     (session.checkpoint === 'save' ? 'finalize' : null) ??
@@ -264,7 +158,7 @@ export function Editorial({
     0,
     team.findIndex(([id]) => id === (pinned ?? follow)),
   )
-  const [id, name, , duty] = team[focus]
+  const [id, name, duty] = team[focus]
   const latest = steps[id]
   const versions = latest ? [...(latest.versions ?? []), latest] : []
   const step = versions.find((row) => row.started === version) ?? latest
@@ -278,67 +172,123 @@ export function Editorial({
           phase
         ] ?? '准备就绪')
   const select = (i) => {
+    choose(false)
     pin(i === null ? null : team[i][0])
     setVersion(null)
+  }
+  const visit = (key, started) => {
+    if (key === 'chief') return select(null)
+    if (!department) {
+      showLead(true)
+      enter(key)
+      return
+    }
+    if (['dna','articles','schedule'].includes(key)) {
+      if (locked || station.busy) return toast('请等当前任务结束并保存后再切换页面')
+      return setView(key)
+    }
+    showLead(false)
+    if (['web','hunter'].includes(key) && !started && (!steps[key] || overview || history)) {
+      setHistory(false)
+      station.select(key)
+      return
+    }
+    select(team.findIndex(([role])=>role===key))
+    if (started) setVersion(started)
   }
   const launch = (resume, keepBody = false) => {
     select(null)
     start(resume, keepBody)
   }
+  const dispatch = steps.chief?.ended ? steps.chief.response : null
+  const route = dispatch && [
+    dispatch.hunt && '热点选题',
+    dispatch.query && '网络搜索',
+    dispatch.research && '研究',
+    '策划与起草', session.mode==='quick' ? '审稿' : '核实与风格并审', '标题', '质检', '读者盲审',
+  ].filter(Boolean)
   const currentDraft = authorDraft(session)
   const resumable = ['error', 'stopped', 'paused'].includes(phase)
   const view = (wide) => (
     <>
       <header>
-        <strong>协作进度</strong>
-        <span role="status">{status}</span>
+        {department ? <>
+          <button type="button" className="gz-office-back" onClick={()=>{enter(null); showLead(false); station.select(null)}}>
+            <Icon name="chevronLeft" size={15}/>写作团队
+          </button>
+          <strong>{department.name}办公室</strong>
+        </> : <strong>写作团队</strong>}
+        <small>{department ? department.members.length + ' 位成员' : '点击负责人进入部门'}</small>
+        <span role="status">{station.busy ? (station.busy==='web'?'网络搜索中':'选题中') : status}</span>
+        {running && <button type="button" className="gz-btn is-small" onClick={stop}>停止协作</button>}
+        {!current && !department && articles.length > 0 && (
+          <select className="gz-btn is-small gz-pick-article" aria-label="选择文章" value="" disabled={locked || !!station.busy}
+            onChange={event=>inspect(event.target.value)}>
+            <option value="" disabled hidden>选择文章</option>
+            {articles.map(article=><option key={article.id} value={article.id}>{article.title || '未命名文章'}</option>)}
+          </select>
+        )}
+        {!current && <button type="button" className="gz-btn is-primary is-small" disabled={disabled} onClick={start}>新建文章</button>}
         {running && working.length > 0 && <Clock key={working[0][0]} start={steps[working[0][0]].started} />}
         <button
           type="button"
           className="gz-zoom"
-          aria-label={wide ? '关闭大图' : '放大协作图'}
-          onClick={() => (wide ? dialog.current.close() : dialog.current.showModal())}
+          aria-label={wide ? '关闭大图' : '放大办公室'}
+          onClick={() => { if (wide) dialog.current.close(); else { expand(true); dialog.current.showModal() } }}
         >
           <Icon name={wide ? 'close' : 'external'} size={16} />
         </button>
       </header>
       <div className="gz-studio-floor">
-        <div className="gz-floor-tools">
-          <div className="gz-floor-toggle">
-            {['办公室', '流转图'].map((label, i) => (
-              <button
-                key={label}
-                type="button"
-                aria-pressed={office === (i === 0)}
-                onClick={() => {
-                  setOffice(!i)
-                  try {
-                    localStorage.setItem('media-desk.view', i ? 'graph' : 'office')
-                  } catch {}
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {running ? (
-            <button type="button" className="gz-btn is-small" onClick={stop}>
-              停止协作
-            </button>
-          ) : (
-            <small>
-              {team.length} 个角色 · V{round + 1}
-            </small>
-          )}
-        </div>
-        <Scene team={team} steps={steps} phase={phase} focus={focus} round={round} select={select} />
+        {department ? <DepartmentScene department={department} steps={steps} phase={phase}
+          color={scarves[department.id]} overview={overview} openLead={()=>showLead(true)}
+          busyRole={station.busy} select={visit} focus={station.selected ?? (history ? null : id)} />
+          : <Office departments={departments} steps={steps} phase={phase} round={current ? round : null}
+              busyRole={station.busy} select={visit} />}
       </div>
       <div className="gz-studio-side" data-inspecting={Boolean(pinned || phase)}>
+        {department && overview ? <DepartmentProfile department={department} steps={steps} phase={phase}
+          busyRole={station.busy} color={scarves[department.id]} select={visit} current={current} start={start} disabled={disabled}/>
+          : <>
+        {department && <button className="gz-lead-back" onClick={()=>showLead(true)}>‹ {department.name}负责人</button>}
+        <div className="gz-side-tabs">
+          <button type="button" aria-pressed={!!history} onClick={()=>choose(true)}>写作记录</button>
+          <button type="button" aria-pressed={!history && !station.selected} onClick={()=>select(null)}>阿 Q 总编</button>
+        </div>
+        {station.selected ? <SpecialistPanel startWithSource={startWithSource} station={station} locked={locked}
+          handoff={current ? text=>{enter('writing'); onDirection([direction,text].filter(Boolean).join('\n\n')); select(team.findIndex(([key])=>key==='draft')); toast('已加入写作要求')} : null}/>
+        : history ? <Activity articles={articles} current={current} session={session} locked={locked || !!station.busy}
+          onOpen={key=>{ setHistory(false); if (key!==current) inspect(key) }} /> : !current ? <>
+          <label className="gz-brief-input">交给阿 Q
+            <textarea rows={4} placeholder="告诉我这篇文章想写什么…" value={brief} onChange={e=>setBrief(e.target.value)}/>
+          </label>
+          <label className="gz-review-prefs"><input type="checkbox" checked={allowSearch} onChange={e=>setAllowSearch(e.target.checked)}/>允许关键词联网搜索</label>
+          <button className="gz-btn is-primary" disabled={disabled || !brief.trim()} onClick={()=>startWithSource('未命名文章',brief.trim(),true)}>新建稿件并交给阿 Q</button>
+        </> : <>
+        {!pinned && (phase || dispatch) && <div className="gz-chief-note" aria-live="polite">
+          <strong>阿 Q · {status}</strong>
+          {session.direction && <details><summary>本轮要求</summary><p>{session.direction}</p></details>}
+          {dispatch && <>
+            <p>{dispatch.reason}</p>
+            <small>{route.join(' → ')}</small>
+            <details><summary>查看派工和交稿记录</summary>
+              {Object.entries(steps).sort((a,b)=>a[1].started-b[1].started).map(([key,row])=>{
+                const i = team.findIndex(([task])=>task===key)
+                return i<0 ? null : <button type="button" key={key} onClick={()=>select(i)}>
+                  {team[i][1]} · {row.failure?'中断':row.ended?'完成':running?'进行中':'暂停'}
+                </button>
+              })}
+            </details>
+          </>}
+          {steps.web?.ended && !steps.web.response?.sources?.length && <p>{steps.web.response?.warning || '搜索未取得材料'}。本轮不引用搜索结果。</p>}
+          {steps.decision?.ended && <p>第 {steps.decision.round+1} 版 · {steps.decision.response.reason}</p>}
+          {phase==='done' && !incomplete && <p>已交稿《{articles.find(a=>a.id===current)?.title}》，可在正文排版中查看。</p>}
+        </div>}
         {!running && !saving && configure && (
           <div className="gz-pipeline-controls">
-            <label className="gz-brief-input">写作要求
+            <label className="gz-brief-input">{phase ? '下一轮要求' : '交给阿 Q'}
               <textarea rows={3} value={direction} onChange={event => onDirection(event.target.value)}
-                placeholder="想写什么？可以补充观点、素材或链接…" />
+                placeholder="告诉我主题、想法和要保留的写法，我来安排团队。" />
             </label>
             <div className="gz-modes">
               {Object.entries(modes).map(([key, label]) => (
@@ -357,7 +307,7 @@ export function Editorial({
                 ? '热点选题、证据矩阵、并行双审，最多修订 5 轮'
                 : prefs.mode === 'standard'
                   ? '事实与风格并审，读者盲审，最多修订 2 轮'
-                  : '起草与修订后定标题、质检和盲审'}
+                  : '审稿后按需修订，再定标题、质检和盲审'}
             </small>
             <div className="gz-review-prefs">
               <label>
@@ -368,8 +318,12 @@ export function Editorial({
                 />
                 分阶段确认
               </label>
+              <label title="允许阿 Q 按需生成公开关键词，交给宿主搜索">
+                <input type="checkbox" checked={allowSearch} onChange={e=>setAllowSearch(e.target.checked)}/>
+                允许关键词联网搜索
+              </label>
             </div>
-            <small>{styleName ? `按 DNA「${styleName}」校验写作风格` : '暂无可用 DNA，按通用标准审稿'}</small>
+            <small>{styleName ? `按风格档案「${styleName}」校验写作风格` : '暂无可用风格档案，按通用标准审稿'}</small>
             {prefs.mode !== 'quick' && direction?.includes('https://') && <small>会尝试读取支持的公开文档链接。</small>}
             {phase && (
               <small>
@@ -378,7 +332,7 @@ export function Editorial({
             )}
           </div>
         )}
-        <div className="gz-inspect" key={id}>
+        {(pinned || step) && <div className="gz-inspect" key={id}>
           <div className="gz-inspect-title">
             <strong>{name}</strong>
             <small>
@@ -417,8 +371,9 @@ export function Editorial({
             )}
           </div>
           <small>{duty}</small>
+          {id==='hunter' && <button className="gz-action" onClick={()=>station.select('hunter')}>搜集新选题</button>}
           <Exchange key={step?.started} step={step} task={id} live={live} failure={step?.failure} />
-        </div>
+        </div>}
         {(phase === 'done' || session.checkpoint === 'save') &&
           ['fact', 'code', 'gate'].some(key => steps[key]?.round === round && steps[key]?.response?.blockers?.length > 0) && (
             <p className="gz-confirm-note">本轮仍有待核对项，可点相应角色查看，发布前请核对。</p>
@@ -428,7 +383,7 @@ export function Editorial({
             {session.checkpoint === 'save'
               ? session.finishOnly ? '请确认新标题和摘要，正文保持不变。' : '请确认选定标题与摘要，写入前可点主笔或修订查看全文。'
               : session.checkpoint === 'hypothesis'
-                ? '确认选题假设后开始研究。'
+                ? '确认选题假设后继续派工。'
                 : session.checkpoint === 'outline'
                   ? '确认结构后开始撰写。'
                   : '请查看本轮审核意见，确认后继续。'}
@@ -441,7 +396,7 @@ export function Editorial({
               <summary>查看本轮正文</summary>
               <div tabIndex={0}>{currentDraft}</div>
             </details>
-            <small>{canResume ? '继续定稿会生成标题和摘要。仅写入正文会跳过后续步骤。' : '原稿或 DNA 已变化，可复制上方正文，不能直接覆盖。'}</small>
+            <small>{canResume ? '继续定稿会生成标题和摘要。仅写入正文会跳过后续步骤。' : '原稿或风格档案已变化，可复制上方正文，不能直接覆盖。'}</small>
           </div>
         )}
         {error && phase !== 'blocked' && (
@@ -485,7 +440,7 @@ export function Editorial({
                     : '从中断处继续'}
                 </button>
               )}
-              {resumable && !canResume && <small>原稿或 DNA 已变化，请重新成文。</small>}
+              {resumable && !canResume && <small>原稿或风格档案已变化，请重新成文。</small>}
               <button
                 type="button"
                 className={'gz-btn ' + (incomplete || ((currentDraft || resumable) && canResume) ? '' : 'is-primary')}
@@ -493,20 +448,22 @@ export function Editorial({
                 onClick={() => launch(false)}
               >
                 <Icon name="spark" size={15} />
-                {saving ? '正在保存…' : !saved ? '等待文章保存' : phase ? '重新成文' : '一键成文'}
+                {saving ? '正在保存…' : !saved ? '等待文章保存' : phase ? '交给阿 Q 重新成文' : '交给阿 Q 成文'}
               </button>
             </>
           )}
-          <small>点角色看交稿，点阿 Q 跟随进度。{!phase && '成稿将替换原文，可撤销。'}</small>
+          <small>点角色看交稿，点阿 Q 查看调度。{!phase && '成稿将替换原文，可撤销。'}</small>
         </footer>
+        </>}
+        </>}
       </div>
     </>
   )
   return (
     <section className="gz-team" aria-label="编辑部协作流程">
-      <div className="gz-studio-layout">{view(false)}</div>
-      <dialog ref={dialog} className="gz-team-wide" aria-label="编辑部协作大图">
-        <div className="gz-studio-layout">{view(true)}</div>
+      <div className="gz-studio-layout" data-department={department?.id}>{view(false)}</div>
+      <dialog ref={dialog} className="gz-team-wide" onClose={()=>expand(false)} aria-label="编辑部办公室大图">
+        <div className="gz-studio-layout" data-department={department?.id}>{expanded && view(true)}</div>
       </dialog>
     </section>
   )

@@ -4,8 +4,7 @@ import { Icon } from './ui.jsx'
 
 const PAGE_SIZE = 10
 
-export function Board({ sources, ideas, onTake }) {
-  const [id, setId] = React.useState(sources[0]?.id)
+export function Board({ sources, ideas, onTake, id, setId, onLoading }) {
   const [boards, setBoards] = React.useState(new Map())
   const [saving, setSaving] = React.useState('')
   const active = sources.find(row => row.id === id)
@@ -24,6 +23,10 @@ export function Board({ sources, ideas, onTake }) {
   React.useEffect(() => {
     if (id && !board) refresh()
   }, [board, id, refresh])
+
+  React.useEffect(()=>{
+    onLoading(Boolean(active && (!board || board.loading)))
+  },[id,!!active,board?.loading,onLoading])
 
   if (!active) return <div className="gz-radar gz-board-note">还没有启用的榜单，点「管理热源」选择要看的平台。</div>
 
@@ -75,7 +78,7 @@ export function Board({ sources, ideas, onTake }) {
             </div>
             <small>{row.heat}</small>
             <button type="button" className="gz-take is-go" disabled={saved || !!saving} onClick={() => save(row)}>
-              {saved ? '已收录' : saving === row.title ? '收录中…' : '收进选题池'}
+              {saved ? '已收录' : saving === row.title ? '收录中…' : '收录'}
             </button>
           </div>
         )

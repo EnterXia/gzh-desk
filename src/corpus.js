@@ -7,6 +7,9 @@ export const CORPUS_EXT = /\.(md|markdown|txt|html?)$/i
 /** 六层文档和总纲是蒸馏出来的结论。当成语料再喂回去，等于让模型把总结当原文再总结一遍。 */
 const OUTPUT_NAMES = [
   '语言DNA.md',
+  '语言风格.md',
+  '写作总纲.md',
+  '蒸馏实验室-完整资料.md',
   '文章结构模板.md',
   '选题逻辑.md',
   '素材策略.md',

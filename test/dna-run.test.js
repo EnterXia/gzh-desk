@@ -16,7 +16,7 @@ const ARTICLES = [
 ]
 
 const TYPES = ['深度分析', '短评', '访谈']
-const PROFILE_JSON = JSON.stringify({ niche: 'AI 协作 + 内容体系', audience: '想靠写作立住的内容创作者' })
+const PROFILE_JSON = JSON.stringify({ domain:'AI 科技', niche: 'AI 协作 + 内容体系', audience: '想靠写作立住的内容创作者' })
 
 function profileFor(index) {
   return JSON.stringify({
@@ -104,12 +104,26 @@ test('读稿阶段先于五层运行，并把档案、证据、元数据写回 D
   assert.equal(saved.quality.checks.find(row => row.id === 'annotate').ok, true)
   assert.equal(saved.quality.checks.find(row => row.id === 'types').ok, true)
   assert.equal(saved.quality.checks.find(row => row.id === 'evidence').ok, true)
+  assert.equal(saved.domain, 'AI 科技')
   assert.equal(saved.niche, 'AI 协作 + 内容体系')
   assert.equal(saved.audience, '想靠写作立住的内容创作者')
   assert.equal(saved.profileModel, 'test-model')
   assert.ok(saved.profileAt)
   assert.equal(saved.engine, 'model')
   assert.ok(saved.readAt)
+
+  await store.mutate('模拟旧版', draft=>{
+    const old = draft.dnAs.find(row=>row.id===dna.id)
+    delete old.domain
+    old.niche = '保留原有方向'
+  })
+  calls.length = 0
+  await runner.classifyDomain(dna.id)
+  const classified = (await store.read()).dnAs.find(row=>row.id===dna.id)
+  assert.deepEqual(calls,['profile'])
+  assert.equal(classified.domain,'AI 科技')
+  assert.equal(classified.niche,'保留原有方向')
+  assert.deepEqual(classified.layers,saved.layers)
 
   // 已有档案按内容哈希复用：再跑一次不该重新读稿。
   calls.length = 0
@@ -156,4 +170,42 @@ test('蒸馏警告压成一句人话：几篇没读出结构、哪一层退回�
     '1 篇语料没读出结构；语言层退回了本地统计',
   )
   assert.equal(summarizeWarnings([{ stage: 'read', message: '读稿没有成功任何一篇，五层将退回节选模式' }]), '读稿没能用上模型')
+})
+
+test('手动版保存后用于写作和导出，重算和重蒸保留修改，支持采用生成版', async () => {
+  const { applyOps } = await import('../src/ops.js')
+  const { dnaBlock } = await import('../src/ai.js')
+  const { dnaDocument } = await import('../src/export.js')
+  const store = new Store(join(home,'manual.json'))
+  await store.load()
+  const llm = { prepareCall:async()=>({config:{},stream:async function*(){
+    yield {type:'text-delta',text:layerMarkdown}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}) }
+  const runner = new DnaRunner({store,ctx:{get:key=>key==='llm'?llm:key==='agentDefaultModel'?{currentSelection:()=>({provider:'test',model:'test-model'})}:undefined}})
+  const dna = await runner.create({name:'手动版',sources:[{title:'样稿',text:ARTICLES[0]}]})
+  const read = async ()=>(await store.read()).dnAs.find(row=>row.id===dna.id)
+  const edit = (key,layer,markdown,restore=false)=>store.mutate('修改',state=>applyOps(state,[{
+    type:'style.edit',id:dna.id,key,original:layer.markdown,expectedUpdatedAt:layer.updatedAt,markdown,restore,
+  }]))
+  const text = '## 句式\n优先用短句，保留我的方言。'
+  await assert.rejects(edit('l1',dna.layers.l1,'  '),/不能为空/)
+  await edit('l1',dna.layers.l1,text)
+  await assert.rejects(edit('l1',dna.layers.l1,'过期草稿'),/已更新/)
+  await edit('writing',dna.layers.writing,'## 开头\n从实测写起')
+  await runner.reanalyze(dna.id)
+  assert.equal((await read()).layers.l1.markdown,text)
+  await runner.run(dna.id,{stages:['l1']})
+  for (let n=0;n<100 && runner.status(dna.id).status==='running';n++) await new Promise(resolve=>setTimeout(resolve,15))
+  assert.equal(runner.status(dna.id).status,'done')
+  const saved = await read()
+  assert.equal(saved.layers.l1.markdown,text)
+  assert.equal(saved.layers.l1.generated.engine,'model')
+  assert.equal(saved.layers.writing.markdown,'## 开头\n从实测写起')
+  assert.match(await dnaBlock(saved,{full:false}),/保留我的方言/)
+  assert.match(dnaDocument(saved),/从实测写起/)
+  await edit('l1',saved.layers.l1,null,true)
+  assert.equal((await read()).layers.l1.markdown,saved.layers.l1.generated.markdown)
+  await store.undo()
+  assert.equal((await read()).layers.l1.markdown,text)
 })

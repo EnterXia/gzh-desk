@@ -1,17 +1,19 @@
+import { participation } from './activity.js'
 export const modes = { quick: '快速', standard: '标准', deep: '深度' }
-const roles = {
-  hunter: ['选题', 'search', '查看热点与已发标题，提出待验证的判断'],
-  research: ['研究', 'book', '整理证据、反例和资料缺口'],
-  outline: ['策划', 'layers', '锁定论点与结构'],
-  draft: ['主笔', 'write', '根据写作 DNA 完成初稿'],
-  review: ['审稿', 'search', '检查论据、行文和材料缺口'],
-  fact: ['核实', 'search', '逐条核对证据，标出阻断问题'],
-  voice: ['风格', 'dna', '校验语气、节奏和结构，优先对照所选 DNA'],
-  code: ['技术', 'settings', '静态审读 Go 示例与文中结论'],
-  revise: ['修订', 'edit', '依据退回意见修改，交回复审'],
-  finalize: ['标题', 'heading', '选择标题和摘要组合'],
-  gate: ['质检', 'check', '检查格式、内部用语及发布要求'],
-  reader: ['读者', 'book', '只读标题和正文，提供独立阅读意见'],
+export const roles = {
+  web: ['网络搜索','按总编给出的公开关键词检索资料'],
+  hunter: ['选题', '查看热点与已发标题，提出待验证的判断'],
+  research: ['研究', '整理证据、反例和资料缺口'],
+  outline: ['策划', '锁定论点与结构'],
+  draft: ['主笔', '根据风格档案完成初稿'],
+  review: ['审稿', '检查论据、行文和材料缺口'],
+  fact: ['核实', '逐条核对证据，标出阻断问题'],
+  voice: ['风格', '校验语气、节奏和结构，优先对照所选风格档案'],
+  code: ['技术', '静态审读 Go 示例与文中结论'],
+  revise: ['修订', '依据退回意见修改，交回复审'],
+  finalize: ['标题', '选择标题和摘要组合'],
+  gate: ['质检', '检查格式、内部用语及发布要求'],
+  reader: ['读者', '只读标题和正文，提供独立阅读意见'],
 }
 
 export function teamFor(mode, steps = {}) {
@@ -30,6 +32,9 @@ export function teamFor(mode, steps = {}) {
           'gate',
           'reader',
         ]
+  for (const key of ['research','web','hunter']) {
+    if (steps[key] && !list.includes(key)) list.unshift(key)
+  }
   return list.map((key) => [key, ...roles[key]])
 }
 
@@ -72,7 +77,7 @@ export function authorDraft(session) {
 
 export function adoptDraft(article, session, revision) {
   const body = authorDraft(session)
-  if (!body || session.revision !== revision) throw Error('稿件或 DNA 已变化，请先核对正文')
+  if (!body || session.revision !== revision) throw Error('稿件或风格档案已变化，请先核对正文')
   return { type: 'article.update', id: article.id, expectedUpdatedAt: article.updatedAt, patch: { body } }
 }
 
@@ -87,6 +92,6 @@ export function needsFinalization({ phase, round = 0, steps }) {
 export function restartFinalization(session, revision) {
   const steps = { ...session.steps }
   for (const key of ['finalize', 'gate', 'reader']) delete steps[key]
-  return { ...session, steps, revision, finishOnly: true, keepRound: session.round ?? 0,
+  return { ...session, activity:participation(session), steps, revision, finishOnly: true, keepRound: session.round ?? 0,
     approved: [], checkpoint: null, error: null }
 }

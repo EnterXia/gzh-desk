@@ -1,8 +1,8 @@
 {
   "name": "dsh-gzh-desk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "公众号工作台：选题、写作、排期、复盘，以及从历史文章蒸馏作者写作 DNA 的 DeepSeek Harness 插件。",
+  "description": "公众号工作台：选题、写作、排期，以及从历史文章蒸馏作者风格档案的 DeepSeek Harness 插件。",
   "type": "module",
   "main": "src/host.js",
   "exports": {
@@ -37,6 +37,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
+    "prepare": "node scripts/build.mjs",
     "test": "node --test test/*.test.js",
     "prepack": "npm run build"
   },

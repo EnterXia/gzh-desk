@@ -1,4 +1,4 @@
-// 第一次打开工作台时的示例数据。它不是运营指标，只是把「选题 → 写作 → DNA → 发布」
+// 第一次打开工作台时的示例数据。它不是运营指标，只是把「选题 → 写作 → 风格档案 → 发布」
 // 这条路径铺开，让用户一进来就能看到每个位置长什么样。所有示例都可以一键清空。
 import { analyzeArticle, aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
 
@@ -259,7 +259,7 @@ export function buildSeed(nowDate = new Date()) {
 
   const dna = {
     id: DEMO_DNA_ID,
-    name: '山窗札记 · 写作 DNA',
+    name: '山窗札记',
     account: '山窗札记',
     niche: 'AI、内容系统与个体成长',
     audience: '内容创作者、独立开发者、知识工作者',

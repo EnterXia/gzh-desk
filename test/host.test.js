@@ -266,3 +266,56 @@ test('设置接口返回默认导出目录与模型状态', async () => {
   assert.match(response.body.exportDirResolved, /gzh-desk/)
   assert.equal(response.body.available, false)
 })
+
+test('网络搜索工位使用宿主检索并返回来源', async t => {
+  const get = ctx.get.bind(ctx)
+  t.mock.method(ctx,'get',name=>name==='web' ? {
+    search: async ({query})=>({sources:[{url:'https://go.dev/doc/',title:query,snippet:'资料'}]}),
+  } : get(name))
+  const result = await call('POST','/gzh-desk/topics/collect',{kind:'search',query:'示例'})
+  assert.equal(result.status,200)
+  assert.equal(result.body.rows[0].title,'示例')
+})
+
+test('网络搜索工位读取公开文档，支持继续阅读并过滤不支持的链接', async t => {
+  t.mock.method(globalThis,'fetch',async ()=>new Response('<main>正文<script>skip</script><a href="/doc/">相关页面</a><a href="https://example.org/">其他</a></main>',{headers:{'content-type':'text/html'}}))
+  const read = query=>call('POST','/gzh-desk/topics/collect',{kind:'read',query})
+  const result = await read('https://go.dev/')
+  assert.equal(result.status,200)
+  assert.deepEqual(result.body.rows[0].links,[{title:'相关页面',url:'https://go.dev/doc/'}])
+  assert.doesNotMatch(result.body.rows[0].snippet,/skip/)
+  assert.equal((await read('https://example.org/')).status,400)
+})
+
+test('网络搜索工位可以单独采集热榜', async t => {
+  t.mock.method(globalThis,'fetch',async ()=>new Response(JSON.stringify({word_list:[{word:'今日话题',hot_value:1200}]})))
+  const result = await call('POST','/gzh-desk/topics/collect',{kind:'hot'})
+  assert.equal(result.status,200)
+  assert.ok(result.body.rows.some(row=>row.title==='今日话题'))
+})
+
+test('POST dna/domain 通过已注册的宿主路由归纳并保存领域', async t => {
+  const path = '/gzh-desk/dna/domain'
+  const missing = await call('POST', path, {id:'test'})
+  assert.equal(missing.status, 400)
+  assert.match(missing.body.error, /模型/)
+  const get = ctx.get.bind(ctx)
+  t.mock.method(ctx, 'get', name => {
+    if (name === 'agentDefaultModel') return {currentSelection:()=>({provider:'test',model:'test-model'})}
+    if (name === 'llm') return {prepareCall:async()=>({config:{},stream:async function*(){
+      yield {type:'text-delta',text:'{"domain":"AI 科技"}'}
+      yield {type:'finish',reason:{kind:'stop'}}
+    }})}
+    return get(name)
+  })
+  const created = await call('POST','/gzh-desk/dna/create',{
+    name:'测试领域',sources:[{title:'AI 工具',text:'我试用了三个不同的转写工具。'.repeat(12)}],
+  })
+  assert.equal(created.status,200)
+  const id = created.body.dna.id
+  const result = await call('POST',path,{id})
+  assert.equal(result.status,200)
+  assert.equal(result.body.domain,'AI 科技')
+  const saved = await call('GET','/gzh-desk/state')
+  assert.equal(saved.body.state.dnAs.find(row=>row.id===id).domain,'AI 科技')
+})

@@ -1,3 +1,4 @@
+import { styleText } from '../shared/style-text.js'
 // 文章库：所有稿子的状态、归属和最近动作。
 import React from 'react'
 import { wordCount } from '../shared/markdown.js'
@@ -47,10 +48,10 @@ function NewArticleDialog({ onClose }) {
           <Field label="栏目">
             <input value={form.column} onChange={update('column')} placeholder="观察 / 工具与方法" maxLength={40} />
           </Field>
-          <Field label="写作 DNA">
+          <Field label="风格档案">
             <select value={form.dnaId} onChange={update('dnaId')}>
-              <option value="">不指定，使用当前 DNA</option>
-              {state?.dnAs?.map(dna => <option key={dna.id} value={dna.id}>{dna.name}</option>)}
+              <option value="">不指定，使用当前风格档案</option>
+              {state?.dnAs?.map(dna => <option key={dna.id} value={dna.id}>{styleText(dna.name)}</option>)}
             </select>
           </Field>
         </div>
@@ -135,9 +136,9 @@ export function ArticlesPage() {
               <Icon name="search" size={15} />
               <input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索标题、摘要、标签" />
             </label>
-            <select className="gz-select-compact" value={dnaFilter} onChange={event => setDnaFilter(event.target.value)} aria-label="按 DNA 筛选">
-              <option value="all">全部 DNA</option>
-              {dnAs.map(dna => <option key={dna.id} value={dna.id}>{dna.name}</option>)}
+            <select className="gz-select-compact" value={dnaFilter} onChange={event => setDnaFilter(event.target.value)} aria-label="按风格档案筛选">
+              <option value="all">全部风格档案</option>
+              {dnAs.map(dna => <option key={dna.id} value={dna.id}>{styleText(dna.name)}</option>)}
             </select>
             <select className="gz-select-compact" value={sort} onChange={event => setSort(event.target.value)} aria-label="排序">
               <option value="updated">最近更新</option>
@@ -178,7 +179,7 @@ export function ArticlesPage() {
                         {article.tags?.length ? <span className="gz-row-tags">{article.tags.slice(0, 3).map(tag => <em key={tag}>{tag}</em>)}</span> : null}
                       </td>
                       <td><StatusPill status={article.status} small /></td>
-                      <td className="gz-col-dna"><span>{dna ? dna.name.replace(/ · 写作 DNA$/, '') : '未指定'}</span><small>{article.column || '未分栏目'}</small></td>
+                      <td className="gz-col-dna"><span>{dna ? styleText(dna.name) : '未指定'}</span><small>{article.column || '未分栏目'}</small></td>
                       <td className="is-num">{words ? formatNumber(words) : '—'}</td>
                       <td className="gz-col-date">{formatDate(article.updatedAt)}</td>
                       <td>

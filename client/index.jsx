@@ -1,44 +1,24 @@
-// 公众号工作台浏览器半片：侧栏导航 + 六个工作页面。
+import { styleText } from '../shared/style-text.js'
+// 公众号工作台浏览器半片：办公室与工作页面。
 import React from 'react'
 import { ArticlesPage } from './articles.jsx'
 import { DnaPage } from './dna.jsx'
 import { IdeasPage } from './ideas.jsx'
-import { InsightsPage } from './insights.jsx'
 import { SchedulePage } from './schedule.jsx'
 import { SettingsPage } from './settings.jsx'
 import { WritePage } from './write.jsx'
+import { DNA_STAGES, OfficeHome } from './lobby.jsx'
 import { createArticle, loadDesk, openArticle, openDna, redo, setDesk, setView, toast, undo, useDesk } from './desk.js'
 import { Icon, IconButton, Toast } from './ui.jsx'
 import css from './styles.css'
 
 const PANEL_ID = 'gzh-desk'
 
-const NAV_GROUPS = [
-  {
-    title: '内容',
-    items: [
-      { id: 'ideas', label: '选题', icon: 'ideas' },
-      { id: 'articles', label: '文章', icon: 'articles' },
-    ],
-  },
-  {
-    title: '创作',
-    items: [
-      { id: 'write', label: '写作台', icon: 'write' },
-      { id: 'dna', label: '写作 DNA', icon: 'dna' },
-    ],
-  },
-  {
-    title: '运营',
-    items: [
-      { id: 'schedule', label: '排期', icon: 'schedule' },
-      { id: 'insights', label: '数据', icon: 'insights' },
-    ],
-  },
-]
-
-const VIEWS = { ideas: IdeasPage, articles: ArticlesPage, write: WritePage, dna: DnaPage, schedule: SchedulePage, insights: InsightsPage, settings: SettingsPage }
-const TITLES = { ideas: '选题', articles: '文章', write: '写作台', dna: '写作 DNA', schedule: '排期', insights: '数据', settings: '设置' }
+const VIEWS = { office: OfficeHome, ideas: IdeasPage, articles: ArticlesPage, write: WritePage, dna: DnaPage, schedule: SchedulePage, settings: SettingsPage }
+const TITLES = { office: '', ideas: '选题观察室', articles: '主编', write: '主编', dna: '蒸馏实验室', schedule: '主编', settings: '设置' }
+// 主编这一间屋里的三个页签：写作团队（写作台）、全部文章、排期。
+const ROOM_TABS = [['write', '写作团队'], ['articles', '全部文章'], ['schedule', '排期']]
+const ROOM_VIEWS = new Set(ROOM_TABS.map(([id]) => id))
 
 /** AI 此刻在做什么：只用真实状态推断，不编造进度。 */
 function aiStatus({ state, model, modelOk, dnaJobs }) {
@@ -49,84 +29,19 @@ function aiStatus({ state, model, modelOk, dnaJobs }) {
     const stage = DNA_STAGES[job.stage] ?? '蒸馏中'
     // 服务端只给 index / total（见 src/dna-run.js status()），没有 progress 字段
     const pct = job.total > 0 && Number.isFinite(job.index) ? Math.round(Math.min(1, job.index / job.total) * 100) : null
-    return { tone: 'busy', label: `${stage}${pct != null ? ` ${pct}%` : ''}`, sub: '写作 DNA', title: running.name }
+    return { tone: 'busy', label: `${stage}${pct != null ? ` ${pct}%` : ''}`, sub: '蒸馏实验室', title: styleText(running.name) }
   }
   if (modelOk === false) return { tone: 'off', label: '模型未连接', sub: '点这里去接模型', title: '' }
   return { tone: 'idle', label: '就位待命', sub: model || '跟随 DSH 模型', title: '' }
 }
 
-// 与 src/dna-ai.js 的 DNA_STAGES 对齐：read → l1 → l2 → l3l5 → l6 → writing
-const DNA_STAGES = { prepare: '准备语料', starting: '准备语料', read: '读稿', l1: '语言层', l2: '结构层', l3l5: '选题与认知', l6: '视觉层', writing: '整合 Writing-DNA', done: '收尾' }
-
-function Rail({ onCommand }) {
-  const { state, view, model, modelOk, modelError, dnaJobs } = useDesk()
-  const profile = state?.profile
-  const dna = (state?.dnAs ?? []).find(row => row.id === state?.activeDnaId) ?? state?.dnAs?.[0] ?? null
-  const status = aiStatus({ state, model, modelOk, dnaJobs })
-  const openIdeas = (state?.ideas ?? []).filter(row => row.status === 'open').length
-  const layers = dna ? [1, 2, 3, 4, 5, 6].filter(n => dna.layers?.[`l${n}`]?.markdown) : []
+function RoomTabs({ view }) {
   return (
-    <aside className="gz-rail">
-      <div className="gz-brand" onClick={() => setView('ideas')} role="button" tabIndex={0} onKeyDown={event => { if (event.key === 'Enter') setView('ideas') }}>
-        <span className="gz-seal">稿</span>
-        <span className="gz-brand-text">
-          <b>公众号工作台</b>
-          <small>AI 编辑部</small>
-        </span>
-      </div>
-
-      <button type="button" className="gz-account" onClick={() => setView('settings')} title="账号与设置">
-        <span className="gz-account-mark">{(profile?.name || '未').slice(0, 1)}</span>
-        <span className="gz-account-text">
-          <b>{profile?.name || '未命名公众号'}</b>
-          <small>{profile?.handle ? `@${profile.handle}` : (profile?.vertical || '先完善账号资料')}</small>
-        </span>
-        <Icon name="chevronDown" size={14} />
-      </button>
-
-      <nav className="gz-nav" aria-label="工作台导航">
-        {NAV_GROUPS.map(group => (
-          <div className="gz-nav-group" key={group.title}>
-            <span className="gz-nav-title">{group.title}</span>
-            {group.items.map(item => (
-              <button type="button" key={item.id} className={`gz-nav-item ${view === item.id ? 'is-on' : ''}`} aria-current={view === item.id ? 'page' : undefined} onClick={() => setView(item.id)}>
-                <Icon name={item.icon} size={17} />
-                <span>{item.label}</span>
-                {item.id === 'write' && state?.articles?.length ? <em>{state.articles.length}</em> : null}
-                {item.id === 'ideas' && openIdeas ? <em>{openIdeas}</em> : null}
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
-
-      <div className={`gz-ai-card ${status.tone === 'off' ? 'is-off' : ''}`} title={modelError || undefined}>
-        <div className="gz-ai-head">
-          <span className={`gz-ai-orb is-${status.tone}`} />
-          <span className="gz-ai-titles">
-            <b>{status.label}</b>
-            <small className={status.tone === 'off' ? 'is-off' : ''}>{status.sub}</small>
-          </span>
-        </div>
-        <div className="gz-ai-lines">
-          <span>语料<i /><b>{dna ? `${dna.sources?.length ?? 0} 篇` : '—'}</b></span>
-          <span>DNA 六层<i /><b>{dna ? `${layers.length}/6` : '—'}</b></span>
-          <span>待写选题<i /><b>{openIdeas}</b></span>
-        </div>
-        <button type="button" className="gz-ai-cmd" onClick={() => onCommand?.()}>
-          <Icon name="spark" size={12} />
-          召唤 AI 干活
-          <kbd>⌘K</kbd>
-        </button>
-      </div>
-
-      <div className="gz-rail-foot">
-        <button type="button" className="gz-rail-button" onClick={() => setView('settings')}>
-          <Icon name="settings" size={15} />
-          <span>设置与模型</span>
-        </button>
-      </div>
-    </aside>
+    <nav className="gz-room-tabs" aria-label="主编">
+      {ROOM_TABS.map(([id, label]) => (
+        <button key={id} type="button" className={id === view ? 'is-on' : ''} aria-current={id === view ? 'page' : undefined} onClick={() => setView(id)}>{label}</button>
+      ))}
+    </nav>
   )
 }
 
@@ -134,22 +49,21 @@ function Topbar() {
   const { view, state, canUndo, canRedo } = useDesk()
   const today = new Date()
   const dateText = `${today.getMonth() + 1} 月 ${today.getDate()} 日 · 周${'日一二三四五六'[today.getDay()]}`
-  // 模型、语料、六层、待写数只在左栏 AI 卡片里出现一次，顶栏只放导航与动作
   return (
     <header className="gz-topbar" data-window-drag="">
-      <div className="gz-crumb">
-        <span>{state?.profile?.name || '公众号工作台'}</span>
-        <i>/</i>
-        <b>{TITLES[view] || '选题'}</b>
-      </div>
+      <button type="button" className="gz-home" onClick={()=>setView('office')}>
+        <span className="gz-seal">稿</span>总办公室
+      </button>
+      {view !== 'office' && <span className="gz-crumb-sep" aria-hidden="true">›</span>}
+      {view !== 'office' && <strong className="gz-crumb">{TITLES[view]}</strong>}
+      {ROOM_VIEWS.has(view) && <RoomTabs view={view} />}
       <span className="gz-topbar-spacer" />
       <span className="gz-today">{dateText}</span>
       <span className="gz-top-divider" />
       <IconButton icon="undo" label="撤销（⌘Z）" onClick={undo} disabled={!canUndo} />
       <IconButton icon="redo" label="重做（⇧⌘Z）" onClick={redo} disabled={!canRedo} />
-      <button type="button" className="gz-btn is-primary" onClick={() => setView('write')}>
-        <Icon name="write" size={15} />
-        开始写作
+      <button type="button" className="gz-profile" onClick={()=>setView('settings')} title="账号、设置与模型">
+        <span>{state?.profile?.name || '账号设置'}</span><Icon name="settings" size={16}/>
       </button>
     </header>
   )
@@ -175,12 +89,12 @@ function CommandPalette({ open, onClose }) {
 
   const commands = React.useMemo(() => {
     const go = [
-      { id: 'ideas', group: 'go', label: '选题池', hint: '今天写什么', icon: 'ideas', run: () => setView('ideas') },
+      { id: 'office', group: 'go', label: '总办公室', hint: '三间屋的入口', icon: 'write', run: () => setView('office') },
+      { id: 'write', group: 'go', label: '主编', hint: '写作团队与写作记录', icon: 'write', run: () => setView('write') },
+      { id: 'ideas', group: 'go', label: '选题观察室', hint: '今天写什么', icon: 'ideas', run: () => setView('ideas') },
+      { id: 'dna', group: 'go', label: '蒸馏实验室', hint: `${state?.dnAs?.length ?? 0} 份 DNA`, icon: 'dna', run: () => setView('dna') },
       { id: 'articles', group: 'go', label: '全部文章', hint: '列表、状态、导出', icon: 'articles', run: () => setView('articles') },
-      { id: 'write', group: 'go', label: '写作台', hint: '打开正在写的那篇', icon: 'write', run: () => setView('write') },
-      { id: 'dna', group: 'go', label: '写作 DNA', hint: dna ? `${dna.sources?.length ?? 0} 篇语料` : '还没有蒸馏', icon: 'dna', run: () => setView('dna') },
       { id: 'schedule', group: 'go', label: '排期', hint: '这周发什么', icon: 'schedule', run: () => setView('schedule') },
-      { id: 'insights', group: 'go', label: '数据', hint: '读完率与复盘', icon: 'insights', run: () => setView('insights') },
       { id: 'settings', group: 'go', label: '设置与模型', hint: modelOk === false ? '模型未连接' : (model || '跟随 DSH 模型'), icon: 'settings', run: () => setView('settings') },
     ].filter(row => row.id !== view)
     const doRows = [
@@ -199,14 +113,14 @@ function CommandPalette({ open, onClose }) {
         run: () => { if (state?.articles?.[0]) openArticle(state.articles[0].id) },
       },
       {
-        id: 'dna-run', group: 'do', ai: true, label: dna ? '重新蒸馏写作 DNA' : '去蒸馏写作 DNA', hint: dna ? '读完全部语料再提炼六层' : '先导入历史文章', icon: 'dna',
+        id: 'dna-run', group: 'do', ai: true, label: dna ? '重新蒸馏风格' : '进入蒸馏实验室', hint: dna ? '读完全部语料再提炼六层' : '先导入历史文章', icon: 'dna',
         run: () => { if (dna) openDna(dna.id); else setView('dna') },
       },
       { id: 'undo', group: 'do', label: '撤销上一步', hint: '⌘Z', icon: 'undo', run: () => undo(), disabled: !canUndo },
       { id: 'redo', group: 'do', label: '重做', hint: '⇧⌘Z', icon: 'redo', run: () => redo(), disabled: !canRedo },
     ]
     return [...go, ...doRows]
-  }, [view, dna, model, modelOk, state?.articles, canUndo, canRedo])
+  }, [view, dna, model, modelOk, state?.articles, state?.dnAs, canUndo, canRedo])
 
   const visible = React.useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -265,7 +179,7 @@ function CommandPalette({ open, onClose }) {
                 })}
               </div>
             )
-          }) : <p className="gz-palette-empty">没有这条指令。换个说法，或者直接去写作台。</p>}
+          }) : <p className="gz-palette-empty">没有这条指令。换个说法试试。</p>}
         </div>
         <div className="gz-palette-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
@@ -280,11 +194,15 @@ function CommandPalette({ open, onClose }) {
 function Workbench() {
   const { ready, loading, error, view, canUndo, canRedo } = useDesk()
   const [palette, setPalette] = React.useState(false)
-  const Active = VIEWS[view] ?? IdeasPage
+  const Active = VIEWS[view] ?? OfficeHome
 
-  React.useEffect(() => { loadDesk() }, [])
+  React.useLayoutEffect(() => {
+    setView('office')
+    loadDesk()
+  }, [])
   React.useEffect(() => {
     const onKey = event => {
+      if (document.querySelector('dialog[open]')) return
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName) || event.target?.isContentEditable
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -293,6 +211,10 @@ function Workbench() {
       }
       if (typing) return
       if (event.key === 'Escape' && palette) { setPalette(false); return }
+      if (event.key === 'Escape') {
+        if (view !== 'office' && !document.querySelector('dialog[open]')) setView('office')
+        return
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         if (event.shiftKey) { if (canRedo) redo() } else if (canUndo) undo()
@@ -300,15 +222,14 @@ function Workbench() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [canUndo, canRedo, palette])
+  }, [canUndo, canRedo, palette, view])
 
   return (
     <div className={`gz-root ${view === 'write' ? 'is-writing' : ''}`}>
       <style>{css}</style>
-      <Rail onCommand={() => setPalette(true)} />
       <div className="gz-main">
         <Topbar />
-        <main className={`gz-body ${view === 'write' ? 'is-flush' : ''}`} key={view}>
+        <main className={`gz-body ${['write','ideas','dna'].includes(view) ? 'is-flush' : ''}`} key={view}>
           {error ? (
             <div className="gz-page">
               <div className="gz-load-error">
@@ -356,7 +277,7 @@ function mountBetterSidebar(ctx) {
     inner.effect(() => sidebar.registerTab({
       id: `${PANEL_ID}:workbench`,
       title: () => '公众号工作台',
-      description: () => '选题、写作、排期、复盘与写作 DNA',
+      description: () => '选题、写作、排期与蒸馏实验室',
       icon: size => <PanelIcon size={size} />,
       order: 60,
       single: true,

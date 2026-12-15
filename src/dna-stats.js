@@ -1,4 +1,4 @@
-// 写作 DNA 的本地统计层。不调用模型也能算出 L1 / L6 与部分结构事实，
+// 风格档案的本地统计层。不调用模型也能算出 L1 / L6 与部分结构事实，
 // 模型只负责在这些事实上做归纳，避免它凭空编造。
 import { wordCount } from '../shared/markdown.js'
 
@@ -414,7 +414,7 @@ function evidence(analyses, limit = 3) {
 export function localLanguageLayer(analyses, agg) {
   const top = agg.topWords.slice(0, 20)
   const title = agg.titleFeatures
-  return `# 语言DNA
+  return `# 语言风格
 
 > L1 表层语言分析产物。基于 ${agg.articles} 篇语料、${agg.totalWords} 字，由本地统计生成；句式背后的写作意图需要模型或人工再归纳。
 
@@ -611,7 +611,7 @@ export function localWritingLayer(layers, agg) {
       .trim()
     return Array.from(body).length > max ? `${Array.from(body).slice(0, max).join('')}……` : body
   }
-  const text = `# Writing-DNA
+  const text = `# 写作总纲
 
 > 本地统计版整合文档。它记录的是可核对的语言与排版事实；认知框架部分需要接入模型或人工精读后才会完整。
 
@@ -666,7 +666,7 @@ export function qualityOf({ sources, analyses, agg, layers, writing, profiles = 
     { id: 'types', label: '覆盖至少 3 种内容类型', ok: types >= 3, value: `${types} 种` },
     { id: 'propositions', label: '认知框架至少 3 条命题', ok: propositions >= 3, value: `${propositions} 条` },
     { id: 'evidence', label: '原文证据至少 3 句且验证通过率 80%', ok: quotes.length >= 3 && quotePass >= 80, value: `${quotes.length} 句 · ${quotePass}%` },
-    { id: 'writing', label: 'Writing-DNA 不超过 4000 字', ok: writingChars <= 4000, value: `${writingChars} 字` },
+    { id: 'writing', label: '写作总纲 不超过 4000 字', ok: writingChars <= 4000, value: `${writingChars} 字` },
   ]
   if (imageArtifacts) {
     checks.push({ id: 'images', label: '抽样查看文章配图', ok: imageArtifacts >= Math.min(5, sources.length), value: `${imageArtifacts} 篇` })

@@ -141,7 +141,7 @@ export function topicPrompt({ profile, dna, ideas, sources, hotItems, hotReports
 热点方向：${direction.label}${direction.hint ? `（${direction.hint}）` : ''}
 公众号定位：${role}
 读者：${audience}
-${intro ? `简介：${intro}\n` : ''}${selected ? `\n这个号过去的选题逻辑（来自写作 DNA 的第三层，请沿用它的判断方式）：\n${selected}\n` : ''}关注方向：${clampText(discovery?.keywords, 120) || '（未填写，按定位推断）'}
+${intro ? `简介：${intro}\n` : ''}${selected ? `\n这个号过去的选题逻辑（来自风格档案的第三层，请沿用它的判断方式）：\n${selected}\n` : ''}关注方向：${clampText(discovery?.keywords, 120) || '（未填写，按定位推断）'}
 
 ${hotBlock(hotItems, hotReports)}
 外部材料（来自联网检索，可能不全，也可能过期；引用事实时以这些为准，不要自己补数字）：

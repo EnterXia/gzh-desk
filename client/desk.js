@@ -10,9 +10,11 @@ const initial = {
   loading: true,
   error: '',
   state: null,
-  view: 'ideas',
+  view: 'office',
   activeArticleId: null,
-  activeDnaId: null,
+  officeLocked: false,
+  officeVisit: 0,
+  selectedDnaId: null,
   model: null,
   modelOk: null,
   modelError: null,
@@ -93,16 +95,16 @@ export async function loadDesk() {
       const state = data.state
       const activeArticleId = state.articles.some(row => row.id === s.activeArticleId)
         ? s.activeArticleId
-        : (state.articles[0]?.id ?? null)
-      const activeDnaId = state.dnAs.some(row => row.id === s.activeDnaId)
-        ? s.activeDnaId
-        : (state.activeDnaId || state.dnAs[0]?.id || null)
+        : null
+      const selectedDnaId = state.dnAs.some(row => row.id === s.selectedDnaId)
+        ? s.selectedDnaId
+        : null
       return {
         ready: true,
         loading: false,
         state,
         activeArticleId,
-        activeDnaId,
+        selectedDnaId,
         model: data.model,
         modelOk: data.modelOk,
         modelError: data.modelError,
@@ -236,10 +238,7 @@ export async function createArticle(input) {
 export async function deleteArticle(id) {
   await dispatchOps([{ type: 'article.delete', id }], { label: '删除文章' })
   await journal(id,null).catch(()=>{})
-  const state = snapshot.state
-  if (state && !state.articles.some(row => row.id === id)) {
-    setDesk({ activeArticleId: state.articles[0]?.id ?? null })
-  }
+  if (snapshot.activeArticleId === id) setDesk({ activeArticleId:null })
 }
 
 export async function patchArticle(id, patch, label = '保存文章') {
@@ -316,7 +315,7 @@ export async function revealPath(path) {
 
 export async function createDna(payload) {
   const data = await request('dna/create', { method: 'POST', body: payload })
-  setDesk({ state: data.state, activeDnaId: data.dna.id })
+  setDesk({ state: data.state, selectedDnaId: null })
   return data.dna
 }
 
@@ -332,6 +331,19 @@ export async function removeDnaSource(id, sourceId) {
   return data
 }
 
+export async function classifyDomain(id) {
+  try {
+    const data = await request('dna/domain', { method:'POST', body:{id} })
+    setDesk({state:data.state})
+    return data.domain
+  } catch (error) {
+    if (error.status === 404 && error.message === '接口不存在') {
+      throw new Error('插件后台尚未加载领域归纳接口。请完全退出并重新打开 DeepSeek Harness，若仍报错请更新插件。')
+    }
+    throw error
+  }
+}
+
 export async function reanalyzeDna(id) {
   const data = await request('dna/reanalyze', { method: 'POST', body: { id } })
   setDesk({ state: data.state })
@@ -340,15 +352,15 @@ export async function reanalyzeDna(id) {
 
 export async function deleteDna(id) {
   const data = await request('dna/delete', { method: 'POST', body: { id } })
-  setDesk({ state: data.state, activeDnaId: data.state.dnAs[0]?.id ?? null })
+  setDesk({ state: data.state, selectedDnaId: null })
 }
 
 export async function clearDemo() {
   const data = await request('workspace/clear-demo', { method: 'POST' })
   setDesk(s => ({
     state: data.state,
-    activeArticleId: data.state.articles[0]?.id ?? null,
-    activeDnaId: data.state.dnAs[0]?.id ?? null,
+    activeArticleId: null,
+    selectedDnaId: null,
     canUndo: Boolean(data.canUndo),
     canRedo: Boolean(data.canRedo),
     history: data.history ?? s.history,
@@ -382,7 +394,7 @@ export function pollDna(id) {
           : raw.slice(0, 90)
         toast(`部分阶段未调用模型，已保留本地统计：${reason}`, 'error')
       } else if (status.status === 'ready' || status.status === 'done') {
-        toast('写作 DNA 已更新')
+        toast('风格档案已更新')
       }
     } catch (error) {
       dnaPollers.delete(id)
@@ -416,7 +428,7 @@ export function articleById(id = snapshot.activeArticleId) {
   return snapshot.state?.articles.find(row => row.id === id) ?? null
 }
 
-export function dnaById(id = snapshot.activeDnaId) {
+export function dnaById(id = snapshot.selectedDnaId) {
   return snapshot.state?.dnAs.find(row => row.id === id) ?? null
 }
 
@@ -425,9 +437,16 @@ export function openArticle(id) {
 }
 
 export function openDna(id) {
-  setDesk({ activeDnaId: id, view: 'dna' })
+  setDesk({ selectedDnaId: id, view: 'dna' })
 }
 
 export function setView(view) {
-  setDesk({ view })
+  if (snapshot.view === 'write' && snapshot.officeLocked) {
+    toast('请等稿件保存或停止当前协作后再切换')
+    return
+  }
+  if (view === 'write' || view === 'office') {
+    setDesk(s=>({view,activeArticleId:null,officeVisit:s.officeVisit+1}))
+  } else if (view === 'dna') openDna(null)
+  else setDesk({ view })
 }

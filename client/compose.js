@@ -23,6 +23,9 @@ function pick(rows, index, limit) {
 
 function describe(task, result) {
   const row = result.data
+  if (task === 'chief') return [row.reason,row.brief].join('\n')
+  if (task === 'decision') return [row.reason,...row.edits].join('\n')
+  if (task === 'web') return row.sources.map(s=>s.title+' '+s.url).join('\n') || row.warning || '没有检索到资料'
   if (task === 'outline') {
     if (
       !Array.isArray(row?.structure) ||
@@ -87,6 +90,7 @@ export async function compose(article, direction, request, progress, config = {}
               作者要求: direction,
               原稿: ['finalize', 'voice', 'code'].includes(task) ? undefined : source,
               研究方向: extra.brief,
+              搜索词: extra.query,
               证据: extra.evidence,
               补充材料: extra.context,
               写作方案: extra.outline,
@@ -108,9 +112,18 @@ export async function compose(article, direction, request, progress, config = {}
           })
       signal?.throwIfAborted()
       result = { ...result, data: reviewData(task, result.data) }
+      if (task === 'chief' && result.engine === 'model') {
+        const order = result.data
+        const query = config.allowSearch ? order.query : ''
+        result.data = {
+          ...order, query, hunt:mode==='deep' || order.hunt,
+          research:Boolean(mode==='deep' || order.research || query ||
+            (mode==='standard' && /https:\/\//i.test(article.body+' '+direction))),
+        }
+      }
       const { attempts, instructions, dna, model, data, raw, text, materials } = result
       progress({ task, attempts, instructions, dna, model, materials, response: data ?? text ?? raw })
-      if (result.engine !== 'model') throw Error(result.warning || '未获得 AI 结果')
+      if (result.engine !== 'model' && !(task==='web' && result.engine==='search')) throw Error(result.warning || '未获得 AI 结果')
       const delivery = describe(task, result)
       progress({ task, text: delivery, ended: Date.now(), response: result.data ?? text })
       return result
@@ -140,20 +153,34 @@ export async function compose(article, direction, request, progress, config = {}
     draft = row.text
     plan = { data: resume.outline.response, model: resume.outline.model }
   } else {
-    if (mode === 'deep') {
+    const chief = config.leader ? (await run('chief',{allowSearch:!!config.allowSearch})).data : null
+    const hunt = chief ? chief.hunt : mode === 'deep'
+    const query = config.allowSearch && chief?.query
+    const investigate = chief ? chief.research : mode === 'deep' ||
+      (mode === 'standard' && /https:\/\//i.test(article.body + ' ' + direction))
+    if (chief) context = { 总编派工:chief.brief }
+    if (hunt) {
       const hunter = await run('hunter')
+      context = {...context, 方向假设:hunter.data}
       pause('hypothesis')
-      const study = await run('research', { brief: hunter.data })
-      context = { 方向假设: hunter.data, 证据矩阵: study.data, 资料: study.materials }
-    } else if (mode === 'standard' && /https:\/\//i.test(article.body + ' ' + direction)) {
-      const study = await run('research', { brief: article.title })
-      context = { 证据矩阵: study.data, 资料: study.materials }
+    }
+    if (investigate) {
+      const web = query ? (await run('web',{query,allowSearch:true})).data : null
+      const study = await run('research', {
+        brief:context?.方向假设 ?? chief?.brief ?? article.title,
+        ...(web ? {sources:web.sources,searchWarning:web.warning || (!web.sources.length ? '没有检索到资料' : undefined)} : {}),
+      })
+      context = {...context, 证据矩阵:study.data, 资料:study.materials}
     }
     plan = await run('outline', { context })
     pause('outline')
     draft = (await run('draft', { outline: plan.data, context })).text
   }
   const outline = plan?.data
+  const decide = async review => {
+    const result = await run('decision',{draft,brief:context?.总编派工,review})
+    return {summary:result.data.reason, edits:result.data.edits}
+  }
   let previous, final
   // 所有定稿入口共用同一顺序，质检在本地完成，也要留下可查看的记录。
   const finish = async (allowRevision = false) => {
@@ -169,8 +196,10 @@ export async function compose(article, direction, request, progress, config = {}
   if (keep || mode === 'quick') {
     if (!keep) {
       const review = await run('review', { outline, draft })
+      const instructions = config.leader ? await decide(review.data) : review.data
       pause('review')
-      draft = (await run('revise', { outline, draft, review: review.data })).text
+      if (!config.leader || instructions.edits.length)
+        draft = (await run('revise', { outline, draft, review: instructions, context })).text
     }
     await finish()
   } else {
@@ -187,9 +216,12 @@ export async function compose(article, direction, request, progress, config = {}
       )
       const failure = results.find((r) => r.status === 'rejected')
       if (failure) throw failure.reason
-      pause('audit' + round)
       const limitReached = round >= limit
-      const needsRevision = Object.values(reports).some(r => r.blockers.length) ||
+      const actionable = [reports.fact,reports.code].some(r=>r && (r.blockers.length || r.edits.length))
+      const decision = config.leader && actionable && !limitReached ? await decide(reports) : null
+      pause('audit' + round)
+      const needsRevision = decision ? decision.edits.length > 0 :
+        Object.values(reports).some(r => r.blockers.length) ||
         (round === 0 && (reports.fact.edits.length || reports.code?.edits.length))
       if (limitReached || !needsRevision) {
         const failedGate = await finish(!limitReached)
@@ -198,7 +230,8 @@ export async function compose(article, direction, request, progress, config = {}
       }
       previous = reports
       round++
-      draft = (await run('revise', { outline, draft, review: reports, context })).text
+      const review = decision ? (reports.gate ? {gate:reports.gate} : decision) : reports
+      draft = (await run('revise', { outline, draft, review, context })).text
     }
   }
   const { titles, options, titleIndex, digestIndex } = final.data

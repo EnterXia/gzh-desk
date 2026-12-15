@@ -153,3 +153,14 @@ test('策划两次失败也能点开记录，不启动主笔', async () => {
   assert.equal(events.at(-1).attempts[1].text, '{"structure":[{}]}')
   assert.equal(prompts.length, 2)
 })
+
+test('总编通过真实 chatTurn 解析派工，错误结构重试一次',async()=>{
+  const plan={brief:'核对日期后撰稿',reason:'需要近期数据',hunt:false,research:true,query:'公开统计'}
+  const {ctx,prompts}=ctxWith(['{}',JSON.stringify(plan)])
+  const result=await chatTurn(ctx,{read:async()=>({articles:[ARTICLE],dnAs:[]})},
+    {articleId:ARTICLE.id,task:'chief',automatic:true,allowSearch:true,direction:'写新政策'})
+  assert.equal(result.engine,'model')
+  assert.deepEqual(result.data,plan)
+  assert.equal(prompts.length,2)
+  assert.match(prompts[0],/写新政策/)
+})

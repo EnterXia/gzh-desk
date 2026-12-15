@@ -1,4 +1,4 @@
-// DNA 蒸馏的后台 job。一次蒸馏按阶段落盘，任何一阶段失败都保留前面已完成的部分；
+// 风格蒸馏的后台 job。一次蒸馏按阶段落盘，任何一阶段失败都保留前面已完成的部分；
 // 模型不可用时退回本地统计层，不把用户卡在「全部失败」。
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -22,6 +22,12 @@ export function summarizeWarnings(rows) {
   const stages = [...new Set(rows.filter(row => row.stage !== 'read').map(row => row.stage))]
   if (stages.length) parts.push(`${stages.map(key => STAGE_LABEL[key] ?? key).join('、')}退回了本地统计`)
   return parts.join('；') || '这一轮有部分内容退回了本地统计'
+}
+
+// 新一轮蒸馏只更新候选版本，手动定下的内容继续用于后续各阶段。
+function setGenerated(layers, key, generated) {
+  if (layers[key]?.engine === 'manual') layers[key].generated = generated
+  else layers[key] = generated
 }
 
 function today() {
@@ -116,7 +122,7 @@ export class DnaRunner {
     return profiles
   }
 
-  /** Recompute numbers and, if the DNA is still local-only, its layer documents. */
+  /** Recompute numbers and, if the profile is still local-only, its layer documents. */
   async refreshAnalysis(dna) {
     const { analyses, texts } = await this.loadCorpus(dna)
     const agg = aggregateAnalyses(analyses)
@@ -128,12 +134,12 @@ export class DnaRunner {
     dna.stats = statsForClient(agg)
     dna.evidence = verifyQuotes(Object.values(profiles).flatMap(row => row.quotes ?? []), texts)
     const modelLayers = ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'writing']
-      .some(key => dna.layers?.[key]?.engine === 'model')
+      .some(key => (dna.layers?.[key]?.generated ?? dna.layers?.[key])?.engine === 'model')
     if (!modelLayers) {
       for (const key of ['l1', 'l2', 'l3', 'l4', 'l5', 'l6']) {
-        dna.layers[key] = { markdown: layers[key], engine: 'local', updatedAt: stamp() }
+        setGenerated(dna.layers, key, { markdown: layers[key], engine: 'local', updatedAt: stamp() })
       }
-      dna.layers.writing = { markdown: local, engine: 'local', updatedAt: stamp(), chars: local.length }
+      setGenerated(dna.layers, 'writing', { markdown: local, engine: 'local', updatedAt: stamp(), chars: local.length })
     }
     dna.quality = qualityOf({
       sources,
@@ -149,9 +155,9 @@ export class DnaRunner {
   }
 
   async create({ name, account, niche, audience, language = 'zh', sources = [], model = null }) {
-    if (!String(name ?? '').trim()) throw new Error('请给这套 DNA 起一个名字')
+    if (!String(name ?? '').trim()) throw new Error('请给这套风格档案起一个名字')
     if (!Array.isArray(sources) || !sources.length) throw new Error('至少导入 1 篇语料')
-    if (this.activeId) throw new Error('已有 DNA 正在蒸馏，请等它完成或先取消')
+    if (this.activeId) throw new Error('已有风格档案正在蒸馏，请等它完成或先取消')
     const id = newId('dna')
     const dir = await ensureDir(corpusRoot(id))
     const rows = []
@@ -207,7 +213,7 @@ export class DnaRunner {
     }
     await this.refreshAnalysis(dna)
     dna.status = 'ready'
-    await this.store.mutate('新建写作 DNA', state => {
+    await this.store.mutate('新建档案', state => {
       state.dnAs.unshift(dna)
       state.activeDnaId = id
       return { id }
@@ -218,7 +224,7 @@ export class DnaRunner {
   async addSources(id, inputs) {
     const state = await this.store.read()
     const existing = state.dnAs.find(row => row.id === id)
-    if (!existing) throw new Error('DNA 不存在')
+    if (!existing) throw new Error('风格档案不存在')
     if (this.activeId === id) throw new Error('正在蒸馏，暂时不能修改语料')
     const dir = await ensureDir(corpusRoot(id))
     const sources = Array.isArray(inputs) ? inputs : []
@@ -250,7 +256,7 @@ export class DnaRunner {
       })
     }
     if (!rows.length) throw new Error('导入的内容太短，至少需要 80 个字')
-    return this.store.mutate('添加 DNA 语料', draft => {
+    return this.store.mutate('添加风格档案语料', draft => {
       const dna = draft.dnAs.find(row => row.id === id)
       dna.sources.push(...rows)
       dna.stale = Boolean(dna.layers?.writing?.markdown)
@@ -262,7 +268,7 @@ export class DnaRunner {
 
   async removeSource(id, sourceId) {
     if (this.activeId === id) throw new Error('正在蒸馏，暂时不能修改语料')
-    const result = await this.store.mutate('移除 DNA 语料', draft => {
+    const result = await this.store.mutate('移除风格档案语料', draft => {
       const dna = draft.dnAs.find(row => row.id === id)
       const index = dna.sources.findIndex(row => row.id === sourceId)
       if (index < 0) throw new Error('语料不存在')
@@ -275,14 +281,34 @@ export class DnaRunner {
     return result
   }
 
+  // 老版本只有具体方向。单独归类不重写分层、读者、手动修改或默认选择。
+  async classifyDomain(id) {
+    const row = (await this.store.read()).dnAs.find(item => item.id === id)
+    if (!row) throw new Error('DNA 不存在')
+    if (row.status === 'running' || this.activeId === id) throw new Error('请等待蒸馏完成')
+    const { domain, model } = await summarizeProfile(this.ctx, row)
+    if (!domain) throw new Error('未能归纳出单一领域，请检查语料或稍后重试')
+    await this.store.mutate('AI 归纳领域', draft => {
+      const target = draft.dnAs.find(item => item.id === id)
+      if (!target || target.status === 'running' || target.updatedAt !== row.updatedAt || target.domain !== row.domain) {
+        throw new Error('DNA 已更新，请重新归纳领域')
+      }
+      target.domain = domain
+      target.domainModel = model
+      target.domainAt = stamp()
+    }, { undoable:false })
+    return domain
+  }
+
   async reanalyze(id) {
     if (this.activeId === id) throw new Error('正在蒸馏，请稍后')
     const state = await this.store.read()
     const dna = structuredClone(state.dnAs.find(row => row.id === id))
-    if (!dna) throw new Error('DNA 不存在')
+    if (!dna) throw new Error('风格档案不存在')
     await this.refreshAnalysis(dna)
-    await this.store.mutate('重算 DNA 统计', draft => {
+    await this.store.mutate('重算风格档案统计', draft => {
       const target = draft.dnAs.find(row => row.id === id)
+      if (target.updatedAt !== dna.updatedAt || target.status === 'running') throw new Error('档案已变化，请重新统计')
       target.analyses = dna.analyses
       target.stats = dna.stats
       target.quality = dna.quality
@@ -314,10 +340,10 @@ export class DnaRunner {
   }
 
   async run(id, { stages = null } = {}) {
-    if (this.activeId) throw new Error('已有 DNA 正在蒸馏，请等它完成或先取消')
+    if (this.activeId) throw new Error('已有风格档案正在蒸馏，请等它完成或先取消')
     const state = await this.store.read()
     const dna = state.dnAs.find(row => row.id === id)
-    if (!dna) throw new Error('DNA 不存在')
+    if (!dna) throw new Error('风格档案不存在')
     if (!(dna.sources ?? []).length) throw new Error('还没有语料，无法蒸馏')
     // 只补点名的层：没点名的层原样留着，某一层失败不用把六层全烧一遍。
     const plan = Array.isArray(stages) && stages.length
@@ -358,7 +384,7 @@ export class DnaRunner {
       job.status = 'failed'
       job.error = error.message
       try {
-        await store.mutate('蒸馏失败', state => {
+        await this.store.mutate('蒸馏失败', state => {
           const target = state.dnAs.find(row => row.id === id)
           if (target) {
             target.status = 'error'
@@ -375,15 +401,16 @@ export class DnaRunner {
 
   async execute(dna, job) {
     const store = this.store
-    const progress = patch => store.mutate('更新 DNA 进度', state => {
+    const progress = patch => store.mutate('更新风格档案进度', state => {
       const target = state.dnAs.find(row => row.id === dna.id)
       if (!target) return null
       Object.assign(target, patch)
+      if (patch.progress?.stage === 'starting') return structuredClone(target)
       return null
     }, { undoable: false })
 
-    await progress({ status: 'running', error: null, progress: { stage: 'starting', index: 0, total: job.total, startedAt: job.startedAt } })
-    const working = structuredClone(dna)
+    const working = await progress({ status: 'running', error: null, progress: { stage: 'starting', index: 0, total: job.total, startedAt: job.startedAt } })
+    if (!working) throw new Error('风格档案不存在')
     let modelEngine = false
 
     for (let index = 0; index < job.plan.length; index += 1) {
@@ -490,19 +517,21 @@ export class DnaRunner {
         // 领域与读者不再让人手填：选题层刚蒸完，正好拿它的产物归纳一次。
         try {
           const result = await summarizeProfile(this.ctx, working, { signal: job.controller.signal })
+          if (result.domain) working.domain = result.domain
           if (result.niche) working.niche = result.niche
           if (result.audience) working.audience = result.audience
           working.profileModel = result.model
           working.profileAt = stamp()
           modelEngine = true
           await progress({
+            domain: working.domain,
             niche: working.niche,
             audience: working.audience,
             profileModel: working.profileModel,
             profileAt: working.profileAt,
             progress: {
               stage: 'profile',
-              label: `归纳领域与读者：${working.niche || '—'}${working.audience ? ` · ${working.audience}` : ''}`,
+              label: `归纳领域与读者：${working.domain || working.niche || '—'}${working.audience ? ` · ${working.audience}` : ''}`,
               index: index + 1,
               total: job.total,
               startedAt: job.startedAt,
@@ -529,7 +558,7 @@ export class DnaRunner {
         if (stage.key === 'l3l5') {
           const parts = result.parts ?? {}
           for (const key of ['l3', 'l4', 'l5']) {
-            if (parts[key]) working.layers[key] = { markdown: parts[key], engine: 'model', model: result.model, updatedAt }
+            if (parts[key]) setGenerated(working.layers, key, { markdown: parts[key], engine: 'model', model: result.model, updatedAt })
           }
         } else if (stage.key === 'writing') {
           let markdown = result.markdown
@@ -538,9 +567,9 @@ export class DnaRunner {
             const lastBreak = cut.lastIndexOf('\n\n')
             markdown = (lastBreak > 2600 ? cut.slice(0, lastBreak) : cut) + '\n\n（已按 4000 字上限截取，可重新整合）'
           }
-          working.layers.writing = { markdown, engine: 'model', model: result.model, updatedAt, chars: markdown.length }
+          setGenerated(working.layers, 'writing', { markdown, engine: 'model', model: result.model, updatedAt, chars: markdown.length })
         } else {
-          working.layers[stage.key] = { markdown: result.markdown, engine: 'model', model: result.model, updatedAt }
+          setGenerated(working.layers, stage.key, { markdown: result.markdown, engine: 'model', model: result.model, updatedAt })
         }
         modelEngine = true
         await progress({
@@ -558,12 +587,11 @@ export class DnaRunner {
         // Keep whatever the local layer already says, and move on. A failed L1
         // should not prevent L6 or the final integration from running.
         const fallback = localFallback(working)
-        if (stage.key === 'l3l5') {
-          for (const key of ['l3', 'l4', 'l5']) working.layers[key] = { markdown: fallback[key].markdown, engine: 'local', updatedAt: stamp() }
-        } else {
-          working.layers[stage.key] = { ...fallback[stage.key], updatedAt: stamp() }
+        const keys = stage.key === 'l3l5' ? ['l3','l4','l5'] : [stage.key]
+        if (fallback.writing?.markdown && stage.key !== 'writing') keys.push('writing')
+        for (const key of keys) {
+          if (working.layers[key]?.engine !== 'manual') working.layers[key] = { ...fallback[key], updatedAt: stamp() }
         }
-        if (fallback.writing?.markdown) working.layers.writing = { ...fallback.writing, updatedAt: stamp() }
         await progress({
           layers: working.layers,
           progress: { stage: stage.key, label: `${stage.label}（已降级为本地统计）`, index: index + 1, total: job.total, startedAt: job.startedAt },
@@ -578,13 +606,14 @@ export class DnaRunner {
     working.status = 'ready'
     working.stale = false
     working.completedAt = stamp()
+    working.updatedAt = working.completedAt
     working.progress = { stage: 'done', index: job.total, total: job.total, finishedAt: stamp() }
     working.warnings = job.warnings
     working.error = job.warnings.length ? job.warnings.map(row => `${row.stage}: ${row.message}`).join('；') : null
     working.warn = summarizeWarnings(job.warnings)
     working.failedStages = [...new Set(job.warnings.map(row => row.stage).filter(Boolean))]
     await this.refreshAnalysis(working)
-    await store.mutate('完成写作 DNA 蒸馏', state => {
+    await store.mutate('完成风格蒸馏', state => {
       const index = state.dnAs.findIndex(row => row.id === working.id)
       if (index >= 0) {
         state.dnAs[index] = working
@@ -611,7 +640,7 @@ export class DnaRunner {
       job.controller.abort()
       this.jobs.delete(id)
     }
-    await this.store.mutate('删除写作 DNA', draft => {
+    await this.store.mutate('删除风格档案', draft => {
       const index = draft.dnAs.findIndex(row => row.id === id)
       if (index >= 0) draft.dnAs.splice(index, 1)
       if (draft.activeDnaId === id) draft.activeDnaId = draft.dnAs[0]?.id ?? null

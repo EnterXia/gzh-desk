@@ -28,7 +28,7 @@ test('汇总与本地六层可用', () => {
     assert.ok(layers[key].length > 0, `${key} 应有本地回退文档`)
   }
   const writing = localWritingLayer(layers, agg)
-  assert.match(writing, /Writing-DNA/)
+  assert.match(writing, /写作总纲/)
   const quality = qualityOf({ sources, analyses, agg, layers, writing })
   assert.ok(quality.checks.length >= 5)
   const wrapped = Object.fromEntries(Object.entries(layers).map(([key, markdown]) => [key, { markdown, engine: 'local' }]))
@@ -37,4 +37,16 @@ test('汇总与本地六层可用', () => {
 
 test('stripMarkdown 清理常见记号', () => {
   assert.equal(stripMarkdown('## 标题\n**重点** [链接](https://a.com)').replace(/\s+/g, ' '), '标题 重点 链接')
+})
+
+test('老档案展示和导出使用新名称，保留原记录', async () => {
+  const { dnaDocument } = await import('../src/export.js')
+  const { styleText } = await import('../shared/style-text.js')
+  const old = { name:'山窗札记 · 写作 DNA', layers:{ writing:{ markdown:'# Writing-DNA\n写作DNA · 语言 DNA' } } }
+  assert.equal(styleText(old.name), '山窗札记')
+  const doc = dnaDocument(old)
+  assert.doesNotMatch(doc, /DNA/i)
+  assert.match(doc, /写作总纲/)
+  assert.match(doc, /语言风格/)
+  assert.equal(old.name, '山窗札记 · 写作 DNA')
 })

@@ -1,4 +1,5 @@
-// 导出：DNA 资料包、单篇文章、公众号 HTML。所有产物落在用户能直接打开的文件夹里，
+import { styleText } from '../shared/style-text.js'
+// 导出：风格档案资料包、单篇文章、公众号 HTML。所有产物落在用户能直接打开的文件夹里，
 // 不依赖工作台继续运行；图片会一起复制，避免 HTML 打开后是空图。
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
@@ -12,13 +13,13 @@ import { renderDocument, renderHtmlBody, renderWechatArticle, plainText, escapeH
 const run = promisify(execFile)
 
 export const LAYER_FILES = {
-  l1: '01-语言DNA.md',
+  l1: '01-语言风格.md',
   l2: '02-文章结构模板.md',
   l3: '03-选题逻辑.md',
   l4: '04-素材策略.md',
   l5: '05-写作视角与认知框架.md',
   l6: '06-视觉风格指南.md',
-  writing: 'Writing-DNA.md',
+  writing: '写作总纲.md',
 }
 
 export function resolveExportDir(settings) {
@@ -47,12 +48,12 @@ function jsonFile(value) {
 }
 
 export function dnaMarkdown(dna, key) {
-  return String(dna.layers?.[key]?.markdown ?? '').trim()
+  return styleText(dna.layers?.[key]?.markdown).trim()
 }
 
 export function dnaDocument(dna) {
   const docs = LAYER_META.map(meta => `## ${meta.name}\n\n${dnaMarkdown(dna, meta.key) || '（尚未生成）'}`).join('\n\n')
-  return `# ${dna.name}\n\n> ${dna.account || '未命名公众号'} · ${dna.sources?.length ?? 0} 篇语料 · ${dna.engine === 'model' ? '模型蒸馏' : '本地统计'}\n\n${docs}\n\n## Writing-DNA\n\n${dnaMarkdown(dna, 'writing') || '（尚未生成）'}\n`
+  return `# ${styleText(dna.name)}\n\n> ${dna.account || '未命名公众号'} · ${dna.sources?.length ?? 0} 篇语料 · ${dna.engine === 'model' ? '模型蒸馏' : '本地统计'}\n\n${docs}\n\n## 写作总纲\n\n${dnaMarkdown(dna, 'writing') || '（尚未生成）'}\n`
 }
 
 async function copySourceFiles(dna, dir) {
@@ -84,33 +85,34 @@ function dnaIndexHtml(dna) {
   }).join('\n')
   const quality = dna.quality?.checks ?? []
   return renderDocument({
-    title: dna.name,
+    title: styleText(dna.name),
     html: `<header style="padding-bottom:28px;border-bottom:2px solid #2f2a26;">
-      <p style="margin:0 0 14px;font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#b4432f;">Writing DNA</p>
-      <h1 style="margin:0 0 12px;font-size:40px;line-height:1.2;">${escapeHtml(dna.name)}</h1>
-      <p style="margin:0 0 20px;font-size:16px;line-height:1.7;color:#6d6259;">${escapeHtml(dna.niche || '写作 DNA 资料包')}</p>
+      <p style="margin:0 0 14px;font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#b4432f;">蒸馏实验室</p>
+      <h1 style="margin:0 0 12px;font-size:40px;line-height:1.2;">${escapeHtml(styleText(dna.name))}</h1>
+      <p style="margin:0 0 20px;font-size:16px;line-height:1.7;color:#6d6259;">${escapeHtml([dna.domain,dna.niche].filter(Boolean).join(' · ') || '蒸馏实验室资料包')}</p>
       <div style="display:flex;flex-wrap:wrap;gap:20px;font-size:12px;color:#8c8178;"><span>${dna.sources?.length ?? 0} 篇语料</span><span>${dna.stats?.chars ?? 0} 字</span><span>${quality.filter(row => row.ok).length}/${quality.length} 项质量检查通过</span><span>${dna.engine === 'model' ? '模型蒸馏' : '本地统计'}</span></div>
     </header>
-    <section style="margin:48px 0 0;"><div style="display:flex;align-items:baseline;gap:12px;"><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#b4432f;">★</span><h2 style="margin:0;border:0;padding:0;">Writing-DNA · 整合稿</h2></div>${renderHtmlBody(stripLeadingHeading(dnaMarkdown(dna, 'writing')) || '（尚未生成）')}</section>
+    <section style="margin:48px 0 0;"><div style="display:flex;align-items:baseline;gap:12px;"><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#b4432f;">★</span><h2 style="margin:0;border:0;padding:0;">写作总纲 · 整合稿</h2></div>${renderHtmlBody(stripLeadingHeading(dnaMarkdown(dna, 'writing')) || '（尚未生成）')}</section>
     ${layers}`,
   })
 }
 
 export async function exportDna(dna, settings) {
   const base = resolveExportDir(settings)
-  const dir = join(base, `${safeName(dna.name || dna.account, '写作DNA')}-${stampName()}`)
+  const dir = join(base, `${safeName(styleText(dna.name) || dna.account, '风格档案')}-${stampName()}`)
   await mkdir(dir, { recursive: true })
   for (const meta of LAYER_META) {
     await writeFile(join(dir, LAYER_FILES[meta.key]), dnaMarkdown(dna, meta.key) || '（尚未生成）\n')
   }
   await writeFile(join(dir, LAYER_FILES.writing), dnaMarkdown(dna, 'writing') || '（尚未生成）\n')
-  await writeFile(join(dir, 'Writing-DNA-完整资料.md'), dnaDocument(dna))
+  await writeFile(join(dir, '蒸馏实验室-完整资料.md'), dnaDocument(dna))
   await writeFile(join(dir, 'index.html'), dnaIndexHtml(dna))
   const metaDir = join(dir, '_meta')
   await mkdir(metaDir, { recursive: true })
   await writeFile(join(metaDir, 'sources.json'), jsonFile({
-    name: dna.name,
+    name: styleText(dna.name),
     account: dna.account,
+    domain: dna.domain,
     niche: dna.niche,
     audience: dna.audience,
     language: dna.language,
@@ -144,8 +146,8 @@ export async function exportDna(dna, settings) {
   await writeFile(join(metaDir, 'stats.json'), jsonFile(dna.stats ?? {}))
   await writeFile(join(metaDir, 'quality.json'), jsonFile(dna.quality ?? {}))
   await writeFile(join(metaDir, 'manifest.json'), jsonFile({
-    name: dna.name, engine: dna.engine, model: dna.model ?? null, completedAt: dna.completedAt ?? null, exportedAt: new Date().toISOString(),
-    files: [...Object.values(LAYER_FILES), 'Writing-DNA-完整资料.md', 'index.html', 'raw/'],
+    name: styleText(dna.name), engine: dna.engine, model: dna.model ?? null, completedAt: dna.completedAt ?? null, exportedAt: new Date().toISOString(),
+    files: [...Object.values(LAYER_FILES), '蒸馏实验室-完整资料.md', 'index.html', 'raw/'],
   }))
   await copySourceFiles(dna, dir)
   let zip = null

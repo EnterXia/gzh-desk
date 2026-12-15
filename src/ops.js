@@ -1,5 +1,6 @@
 // 业务操作集中在一处：HTTP 层只做鉴权、解析和错误映射。
 // 每个 op 返回一张 receipt，前端据此更新本地快照，避免整页刷新。
+import { charCount, qualityOf } from './dna-stats.js'
 import { randomUUID } from 'node:crypto'
 
 const invalid = message => Object.assign(new Error(message), { status: 400 })
@@ -22,6 +23,8 @@ function timestamp() {
 function articleById(state, id) {
   const article = state.articles.find(row => row.id === id)
   if (!article) throw invalid(`文章不存在：${id}`)
+  // 旧稿只有创建和最近更新时间，在下一次元数据变更前保留这两个时间。
+  article.writingTimes ??= article.body?.trim() ? [article.createdAt, article.updatedAt].filter(Boolean) : []
   return article
 }
 
@@ -39,6 +42,7 @@ export function makeArticle(input, profile = {}, now = timestamp()) {
     title,
     digest: clampText(input.digest, 120),
     body: clean(input.body),
+    writingTimes: clean(input.body).trim() ? [input.createdAt || now] : [],
     status: ARTICLE_STATUS.includes(input.status) ? input.status : 'drafting',
     column: clampText(input.column, 40),
     tags: Array.isArray(input.tags) ? input.tags.map(tag => clampText(tag, 20).trim()).filter(Boolean).slice(0, 6) : [],
@@ -144,7 +148,12 @@ export function applyOps(state, ops, now = timestamp()) {
           throw invalid('文章已修改，未覆盖新内容，请重新成文')
         }
         const before = article.updatedAt
-        Object.assign(article, patchArticle(article, op.patch ?? {}), { updatedAt: now })
+        const next = patchArticle(article, op.patch ?? {})
+        if (next.body !== article.body && next.body?.trim()) {
+          const date = new Date(now).toDateString()
+          next.writingTimes = [...article.writingTimes.filter(t => new Date(t).toDateString() !== date), now]
+        }
+        Object.assign(article, next, { updatedAt: now })
         receipts.push({ type: 'article.update', id: article.id, article, before })
         break
       }
@@ -297,9 +306,34 @@ export function applyOps(state, ops, now = timestamp()) {
         receipts.push({ type: 'profile.update', profile: state.profile })
         break
       }
+      case 'style.edit': {
+        const dna = state.dnAs.find(row => row.id === op.id)
+        if (!dna) throw invalid('风格档案不存在')
+        if (dna.status === 'running') throw invalid('请等蒸馏完成后再保存')
+        if (!['l1','l2','l3','l4','l5','l6','writing'].includes(op.key)) throw invalid('未知的风格分层')
+        const layer = dna.layers?.[op.key]
+        if (!layer || op.expectedUpdatedAt !== layer.updatedAt || op.original !== layer.markdown) {
+          throw invalid('这份内容已更新，请先复制你的修改，再重新打开核对')
+        }
+        if (op.restore) {
+          if (!layer.generated) throw invalid('没有可用的生成版')
+          dna.layers[op.key] = { ...layer.generated, updatedAt:now }
+        } else {
+          if (typeof op.markdown !== 'string' || !op.markdown.trim()) throw invalid('内容不能为空')
+          const markdown = clean(op.markdown)
+          dna.layers[op.key] = {
+            markdown, chars:charCount(markdown), engine:'manual', updatedAt:now,
+            generated:layer.generated ?? layer,
+          }
+        }
+        dna.updatedAt = now
+        dna.quality = qualityOf({ ...dna, sources:dna.sources ?? [], writing:dna.layers.writing?.markdown ?? '' })
+        receipts.push({ type:op.type, id:dna.id, key:op.key })
+        break
+      }
       case 'activeDna': {
         const id = op.id ?? null
-        if (id && !state.dnAs.some(dna => dna.id === id)) throw invalid(`DNA 不存在：${id}`)
+        if (id && !state.dnAs.some(dna => dna.id === id)) throw invalid(`风格档案不存在：${id}`)
         state.activeDnaId = id
         receipts.push({ type: 'activeDna', id })
         break
@@ -347,7 +381,8 @@ export function opLabel(ops) {
     'asset.add': '添加素材',
     'asset.delete': '删除素材',
     'profile.update': '更新公众号资料',
-    activeDna: '切换写作 DNA',
+    'style.edit': '编辑风格档案',
+    activeDna: '切换风格档案',
     'chat.add': '对话',
     'chat.clear': '清空对话',
   }

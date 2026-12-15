@@ -1,7 +1,11 @@
-// 写作 DNA 页：语料进、六层出。所有文档都留在本地，导出后可以带走。
+import { guideSections } from './guide.js'
+import { renderHtmlBlocks } from '../shared/markdown.js'
+import { styleText } from '../shared/style-text.js'
+import { Workroom } from './workroom.jsx'
+//  DNA 页：语料进、六层出。所有文档都留在本地，导出后可以带走。
 import React from 'react'
 import {
-  addDnaSources, cancelDna, createDna, deleteDna, dispatchOps, exportDna,
+  addDnaSources, cancelDna, classifyDomain, createDna, deleteDna, dispatchOps, exportDna,
   openDna, pollDna, reanalyzeDna, removeDnaSource, runDna, toast, useDesk,
 } from './desk.js'
 import { Empty, Field, Icon, Modal, ProgressBar, Prose, Spinner } from './ui.jsx'
@@ -9,24 +13,24 @@ import { formatDate, formatNumber } from './format.js'
 import { corpusKey, readCorpus, skipNote } from '../src/corpus.js'
 
 const LAYERS = [
-  { key: 'l1', no: '01', name: '语言 DNA', file: '语言DNA.md', hint: '句长、节奏、标点、词的选择' },
-  { key: 'l2', no: '02', name: '文章结构', file: '文章结构模板.md', hint: '开头、推进、转折、结尾' },
-  { key: 'l3', no: '03', name: '选题逻辑', file: '选题逻辑.md', hint: '写什么、什么时候写、不写什么' },
-  { key: 'l4', no: '04', name: '素材策略', file: '素材策略.md', hint: '证据、引用、图片与数据的用法' },
-  { key: 'l5', no: '05', name: '认知框架', file: '写作视角与认知框架.md', hint: '反复处理的问题与核心判断' },
-  { key: 'l6', no: '06', name: '视觉风格', file: '视觉风格指南.md', hint: '排版、配图、字号与留白' },
-  { key: 'writing', no: '∑', name: 'Writing-DNA', file: 'Writing-DNA.md', hint: '4000 字以内的写作总纲' },
+  { key: 'l1', no: '01', name: '语言风格', hint: '句长、节奏、标点、词的选择' },
+  { key: 'l2', no: '02', name: '文章结构', hint: '开头、推进、转折、结尾' },
+  { key: 'l3', no: '03', name: '选题逻辑', hint: '写什么、什么时候写、不写什么' },
+  { key: 'l4', no: '04', name: '素材策略', hint: '证据、引用、图片与数据的用法' },
+  { key: 'l5', no: '05', name: '认知框架', hint: '反复处理的问题与核心判断' },
+  { key: 'l6', no: '06', name: '视觉风格', hint: '排版、配图、字号与留白' },
+  { key: 'writing', no: '∑', name: '写作总纲', hint: '4000 字以内的写作总纲' },
 ]
 
 const STAGE_LABEL = {
   prepare: '整理语料与本地统计',
   read: '读稿：逐篇通读全文',
-  l1: '蒸馏：语言 DNA',
+  l1: '蒸馏：语言风格',
   l2: '蒸馏：文章结构',
   l3l5: '蒸馏：选题、素材与认知',
   profile: '归纳领域与读者',
   l6: '蒸馏：视觉风格',
-  writing: '汇总 Writing-DNA',
+  writing: '汇总写作总纲',
   done: '完成',
 }
 // 按钮上用的短名：横幅那一行放不下「蒸馏：视觉风格」这种全称。
@@ -37,7 +41,7 @@ const STAGE_SHORT = {
   l3l5: '选题与认知',
   profile: '领域与读者',
   l6: '视觉层',
-  writing: 'Writing-DNA',
+  writing: '写作总纲',
 }
 // 老记录没有 failedStages 字段，从 error 文本（如 `l6: 视觉层退回了本地统计`）里认。
 function failedStageKeys(dna) {
@@ -104,12 +108,16 @@ function CreateDnaDialog({ onClose }) {
       })
       if (form.start) {
         setStage('正在启动蒸馏…')
-        await runDna(dna.id)
+        try { await runDna(dna.id) } catch (error) {
+          onClose()
+          toast('DNA 已保存，启动蒸馏失败：'+error.message,'error')
+          return
+        }
         onClose()
         toast('已开始蒸馏。可以留在这个页面看进度。')
       } else {
         onClose()
-        toast('DNA 已保存，开始蒸馏后才会生成六层文档。')
+        toast('DNA 已保存，可在详情里开始蒸馏。')
       }
     } catch (error) {
       toast(error.message, 'error')
@@ -119,7 +127,7 @@ function CreateDnaDialog({ onClose }) {
   }
 
   return (
-    <Modal title="建立写作 DNA" subtitle="导入作者的历史文章，按六层框架蒸馏写法。原文只留在本机。" onClose={onClose} width={720} footer={(
+    <Modal title="新建 DNA" subtitle="导入作者的历史文章，按六层框架蒸馏写法。原文只留在本机。" onClose={onClose} width={720} footer={(
       <>
         <span className="gz-modal-foot-note">{sources.length} 篇 · {formatNumber(sources.reduce((sum, row) => sum + row.text.length, 0))} 字</span>
         <button type="button" className="gz-btn" onClick={onClose} disabled={busy}>取消</button>
@@ -129,7 +137,7 @@ function CreateDnaDialog({ onClose }) {
       <form id="dna-create" className="gz-form" onSubmit={submit}>
         <div className="gz-form-grid">
           <Field label="DNA 名称">
-            <input value={form.name} onChange={update('name')} placeholder="例如：山窗札记 · 写作 DNA" maxLength={60} required />
+            <input value={form.name} onChange={update('name')} placeholder="例如：山窗札记" maxLength={60} required />
           </Field>
           <Field label="公众号 / 作者">
             <input value={form.account} onChange={update('account')} placeholder="山窗札记" maxLength={40} />
@@ -214,7 +222,7 @@ function AddSourcesDialog({ dna, onClose }) {
     }
   }
   return (
-    <Modal title="补充语料" subtitle={`加入《${dna.name}》，建议每篇都带标题和日期。`} onClose={onClose} width={640} footer={(
+    <Modal title="补充语料" subtitle={`加入《${styleText(dna.name)}》，建议每篇都带标题和日期。`} onClose={onClose} width={640} footer={(
       <>
         <span className="gz-modal-foot-note">{sources.length} 篇新语料</span>
         <button type="button" className="gz-btn" onClick={onClose} disabled={busy}>取消</button>
@@ -241,8 +249,100 @@ function AddSourcesDialog({ dna, onClose }) {
   )
 }
 
-function DnaDetail({ dna }) {
-  const { dnaJobs } = useDesk()
+function LayerGuide({ markdown, tab }) {
+  const sections = React.useMemo(()=>guideSections(markdown,tab),[markdown,tab])
+  const [open,setOpen] = React.useState([])
+  const id = React.useId()
+  const all = open.length === sections.length
+  return <div className="gz-guide">
+    <div className="gz-guide-tools">
+      <span>目录 · {sections.length} 节</span>
+      <button type="button" onClick={()=>setOpen(all ? [] : sections.map((_,i)=>i))}>
+        {all ? '全部收起' : '全部展开'}
+      </button>
+    </div>
+    {sections.map(({title,blocks},i)=>{
+      const expanded = open.includes(i)
+      const target = id+'-'+i
+      return <section key={target}>
+        <h3><button type="button" aria-expanded={expanded} aria-controls={target}
+          onClick={()=>setOpen(prev=>prev.includes(i) ? prev.filter(n=>n!==i) : [...prev,i])}>
+          <small>{String(i+1).padStart(2,'0')}</small>{title}
+          <Icon name="chevronDown" size={15}/>
+        </button></h3>
+        <div id={target} hidden={!expanded} className="gz-prose gz-dna-prose"
+          dangerouslySetInnerHTML={{__html:renderHtmlBlocks(blocks)}} />
+      </section>
+    })}
+  </div>
+}
+
+function LayerEditor({ id, current, layer, onClose }) {
+  const initial = styleText(layer.markdown)
+  const [draft,setDraft] = React.useState(initial)
+  const [mode,setMode] = React.useState('edit')
+  const [saving,setSaving] = React.useState(false)
+  const [error,setError] = React.useState('')
+  const [confirm,setConfirm] = React.useState('')
+  const dirty = draft !== initial
+  const restore = mode === 'generated'
+  const text = restore ? styleText(layer.generated.markdown) : draft
+  const chars = Array.from(text.replace(/\s/g,'')).length
+  const close = () => {
+    if (saving) return
+    if (dirty) setConfirm('discard')
+    else onClose()
+  }
+  const save = async () => {
+    if (saving || !text.trim() || (!restore && !dirty)) return
+    if (restore && confirm!=='restore') return setConfirm('restore')
+    setSaving(true)
+    setError('')
+    try {
+      await dispatchOps([{
+        type:'style.edit', id, key:current.key, expectedUpdatedAt:layer.updatedAt,
+        original:layer.markdown, markdown:draft, restore,
+      }], {label:(restore ? '采用生成版 · ' : '编辑 · ')+current.name})
+      toast(current.name+'已更新')
+      onClose()
+    } catch (err) {
+      setError(err.message)
+      setConfirm('')
+      setSaving(false)
+    }
+  }
+  return <Modal title={'编辑'+current.name} className="gz-layer-editor" width={740} onClose={close}
+    subtitle="保存后用于写作和审稿。重新蒸馏时保留手动版，可在这里查看并采用生成版。"
+    footer={confirm ? <>
+      <span className="gz-modal-foot-note">{confirm==='discard' ? '放弃尚未保存的修改？' : '采用生成版会替换本层的手动修改。'}</span>
+      <button type="button" className="gz-btn" disabled={saving} onClick={()=>setConfirm('')}>返回</button>
+      <button type="button" className="gz-btn is-danger" disabled={saving} onClick={confirm==='discard' ? onClose : save}>{confirm==='discard'?'放弃修改':'确认采用'}</button>
+    </> : <>
+      <span className="gz-modal-foot-note">{chars} 字{current.key==='writing' && chars>4000 ? ' · 建议精简至 4000 字以内' : ''}</span>
+      <button type="button" className="gz-btn" onClick={close} disabled={saving}>取消</button>
+      <button type="button" className="gz-btn is-primary" onClick={save} disabled={saving || !text.trim() || (!restore && !dirty)}>
+        {saving ? '保存中…' : restore ? '采用生成版' : '保存修改'}
+      </button>
+    </>}>
+    <div className="gz-tabs">
+      {[['edit','编辑'],['preview','预览'],['generated','生成版']].map(([key,label])=>
+        (key!=='generated' || layer.generated) && <button key={key} type="button" className={mode===key?'is-on':''}
+          aria-pressed={mode===key} disabled={saving} onClick={()=>{setConfirm('');setMode(key)}}>{label}</button>)}
+    </div>
+    <div hidden={mode!=='edit'}>
+      <p className="gz-hint">用「## 小标题」划分可折叠章节，标题下方直接写内容。</p>
+      <textarea aria-label={current.name+'内容'} value={draft} onChange={e=>{setConfirm('');setDraft(e.target.value)}}
+        disabled={saving} onKeyDown={e=>{
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase()==='s') { e.preventDefault(); save() }
+        }}/>
+    </div>
+    {mode!=='edit' && <Prose className="gz-layer-preview" markdown={text}/>}
+    {error && <p role="alert">{error}</p>}
+  </Modal>
+}
+
+function DnaDetail({ dna, tab, setTab, section }) {
+  const { dnaJobs, state } = useDesk()
   const job = dnaJobs[dna.id]
   const running = job?.status === 'running' || dna.status === 'running'
   const progress = running ? (job ?? dna.progress ?? {}) : null
@@ -257,22 +357,15 @@ function DnaDetail({ dna }) {
   const failedLabel = failedStages.length === 1
     ? (STAGE_SHORT[failedStages[0]] ?? failedStages[0])
     : `${failedStages.length} 层`
-  const [tab, setTab] = React.useState(dna.layers?.writing ? 'writing' : 'l1')
   const [adding, setAdding] = React.useState(false)
   const [removing, setRemoving] = React.useState(null)
   const [confirmDelete, setConfirmDelete] = React.useState(false)
   const [busy, setBusy] = React.useState('')
+  const [editing,setEditing] = React.useState(null)
   const [exportInfo, setExportInfo] = React.useState(null)
 
-  React.useEffect(() => {
-    if (running) pollDna(dna.id)
-  }, [dna.id])
-
-  React.useEffect(() => {
-    if (!dna.layers?.[tab]) setTab('l1')
-  }, [dna.id])
-
   const layer = dna.layers?.[tab]
+  const markdown = styleText(layer?.markdown).replace(/^#\s+.*\n+/, '')
   const current = LAYERS.find(row => row.key === tab)
   const quality = dna.quality ?? { checks: [], passed: 0 }
   const stats = dna.stats ?? {}
@@ -309,7 +402,7 @@ function DnaDetail({ dna }) {
     }
   }
   const activate = async () => {
-    try { await dispatchOps([{ type: 'activeDna', id: dna.id }], { label: '切换写作 DNA' }); toast('之后的写作会使用这份 DNA') } catch (error) { toast(error.message, 'error') }
+    try { await dispatchOps([{ type: 'activeDna', id: dna.id }], { label: '切换 DNA' }); toast('之后的写作会使用这份 DNA') } catch (error) { toast(error.message, 'error') }
   }
   const removeSource = async () => {
     try {
@@ -335,13 +428,13 @@ function DnaDetail({ dna }) {
     <div className="gz-dna-detail">
       <header className="gz-dna-head">
         <div className="gz-dna-head-main">
-          <span className="gz-eyebrow">WRITING DNA · {dna.sources.length} 篇语料</span>
-          <h1>{dna.name}</h1>
-          <p>{[dna.niche || '领域与读者待归纳', dna.audience ? `写给 ${dna.audience}` : ''].filter(Boolean).join(' · ')}</p>
+          <span className="gz-eyebrow">蒸馏实验室 · {dna.sources.length} 篇语料</span>
+          <h1>{styleText(dna.name)}</h1>
+          <p>{[dna.domain, dna.niche, dna.audience ? `写给 ${dna.audience}` : ''].filter(Boolean).join(' · ') || '领域与读者待归纳'}</p>
           <div className="gz-dna-head-actions">
             <button type="button" className="gz-btn is-small" onClick={() => setAdding(true)}><Icon name="plus" size={14} />补充语料</button>
             <button type="button" className="gz-btn is-small" onClick={exportAll} disabled={busy === 'export'}><Icon name="download" size={14} />{busy === 'export' ? '导出中…' : '导出'}</button>
-            <button type="button" className="gz-btn is-small" onClick={activate}><Icon name="target" size={14} />设为当前</button>
+            <button type="button" className="gz-btn is-small" onClick={activate} disabled={state.activeDnaId===dna.id}><Icon name="target" size={14} />{state.activeDnaId===dna.id ? '当前使用' : '设为当前'}</button>
             <button type="button" className="gz-linkbtn is-danger" onClick={() => setConfirmDelete(true)}>删除</button>
           </div>
         </div>
@@ -396,7 +489,7 @@ function DnaDetail({ dna }) {
         </div>
       ) : null}
 
-      <div className="gz-dna-grid">
+      <div className="gz-dna-grid" data-section={section}>
         <div className="gz-dna-main">
           <div className="gz-dna-tabs">
             {LAYERS.map(row => (
@@ -407,13 +500,16 @@ function DnaDetail({ dna }) {
           </div>
           <section className="gz-dna-doc">
             <header>
-              <div><h2>{current?.name}</h2><p>{current?.hint} · <code>{current?.file}</code></p></div>
-              <button type="button" className="gz-btn is-small" onClick={start} disabled={running || Boolean(busy)}>{running ? '蒸馏中…' : dna.layers?.[current?.key] ? '重新蒸馏' : '开始蒸馏'}</button>
+              <div><h2>{current?.name}</h2></div>
+              <nav aria-label="分层操作">
+                {layer && <button type="button" className="gz-btn is-small" onClick={()=>setEditing({layer,current})} disabled={running || Boolean(busy)}><Icon name="edit" size={14}/>编辑</button>}
+                <button type="button" className="gz-btn is-small" onClick={start} disabled={running || Boolean(busy)}>{running ? '蒸馏中…' : dna.layers?.[current?.key] ? '重新蒸馏' : '开始蒸馏'}</button>
+              </nav>
             </header>
             {layer ? (
               <>
-                <div className="gz-doc-meta"><span>{layer.engine === 'model' ? '模型生成' : '本地统计'}</span><span>更新于 {formatDate(layer.updatedAt, true)}</span>{layer.chars ? <span>{layer.chars} 字</span> : null}</div>
-                <Prose markdown={String(layer.markdown ?? '').replace(/^#\s+.*\n+/, '')} className="gz-dna-prose" />
+                <div className="gz-doc-meta"><span>{layer.engine === 'manual' ? '手动修改' : layer.engine === 'model' ? '模型生成' : '本地统计'}</span><span>更新于 {formatDate(layer.updatedAt, true)}</span>{layer.chars ? <span>{layer.chars} 字</span> : null}</div>
+                <LayerGuide key={tab+'-'+layer.updatedAt} tab={tab} markdown={markdown}/>
               </>
             ) : (
               <Empty icon="dna" title="这一层还没有内容" text={running ? '正在生成这一层…' : '点「开始蒸馏」，模型会结合语料和本地统计生成。'} />
@@ -444,7 +540,7 @@ function DnaDetail({ dna }) {
             <div className="gz-checks">
               {(quality.checks ?? []).map(row => (
                 <div key={row.id} className={`gz-check ${row.ok ? 'is-ok' : 'is-warn'}`}>
-                  <span><Icon name={row.ok ? 'check' : 'alert'} size={14} />{row.label}</span>
+                  <span><Icon name={row.ok ? 'check' : 'alert'} size={14} />{styleText(row.label)}</span>
                   <small>{row.value}</small>
                 </div>
               ))}
@@ -469,6 +565,7 @@ function DnaDetail({ dna }) {
         </aside>
       </div>
 
+      {editing && <LayerEditor id={dna.id} {...editing} onClose={()=>setEditing(null)}/>}
       {adding ? <AddSourcesDialog dna={dna} onClose={() => setAdding(false)} /> : null}
       {removing ? (
         <Modal title="移除这篇语料？" onClose={() => setRemoving(null)} width={440} footer={(
@@ -481,85 +578,107 @@ function DnaDetail({ dna }) {
         </Modal>
       ) : null}
       {confirmDelete ? (
-        <Modal title="删除这份写作 DNA？" onClose={() => setConfirmDelete(false)} width={460} footer={(
+        <Modal title="删除这份 DNA？" onClose={() => setConfirmDelete(false)} width={460} footer={(
           <>
             <button type="button" className="gz-btn" onClick={() => setConfirmDelete(false)}>取消</button>
             <button type="button" className="gz-btn is-danger" onClick={removeDna}>删除</button>
           </>
         )}>
-          <p className="gz-confirm-text">六层文档、Writing-DNA 和语料副本都会被删除，无法从撤销里恢复。建议先导出。</p>
+          <p className="gz-confirm-text">六层文档、写作总纲 和语料副本都会被删除，无法从撤销里恢复。建议先导出。</p>
         </Modal>
       ) : null}
     </div>
   )
 }
 
+function dnaStatus(row,job) {
+  if (job?.status==='running' || row.status==='running') return STAGE_LABEL[job?.stage ?? row.progress?.stage] || '蒸馏中'
+  if (row.status==='error' || job?.status==='failed') return '蒸馏失败'
+  if (row.stale) return '语料已变更'
+  if (row.progress?.stage==='cancelled') return '已取消'
+  if (row.warnings?.length) return '有待检查项'
+  if (row.engine==='model' || row.completedAt) return '已蒸馏'
+  return '本地统计'
+}
+
+function DnaLibrary({rows, query, setQuery, create, classifying, classify}) {
+  const {state,dnaJobs} = useDesk()
+  return <section className="gz-dna-library" aria-label="DNA 列表">
+    <header><h2>我的 DNA</h2><small>{rows.length} 份</small></header>
+    {state.dnAs.length > 1 && <label className="gz-search">
+      <Icon name="search" size={15}/>
+      <input value={query} onChange={event=>setQuery(event.target.value)} placeholder="搜索名称、作者或领域" />
+    </label>}
+    {rows.map(row=>{
+      const manual = Object.values(row.layers ?? {}).some(layer=>layer.engine==='manual')
+      const complete = LAYERS.slice(0,6).filter(layer=>row.layers?.[layer.key]?.markdown?.trim()).length
+      return <div key={row.id} className="gz-library-entry">
+        <span className="gz-library-mark"><Icon name="dna" size={22}/></span>
+        <span className="gz-library-info">
+          <span><button type="button" className="gz-library-open" onClick={()=>openDna(row.id)}><strong>{styleText(row.name)}</strong></button>{row.id===state.activeDnaId && <em>当前使用</em>}</span>
+          {row.niche && <small className="gz-library-niche">{row.niche}</small>}
+          <small className="gz-library-meta">
+            {row.domain ? <b>{row.domain}</b> : <button type="button" className="gz-linkbtn"
+              disabled={!!classifying || row.status==='running' || dnaJobs[row.id]?.status==='running'}
+              onClick={()=>classify(row.id)}>{classifying===row.id?'归纳中…':'AI 归纳领域'}</button>}
+            <span>{dnaStatus(row,dnaJobs[row.id])} · {complete}/6 层{manual?' · 手动修改':''} · {formatDate(row.updatedAt ?? row.createdAt)}</span>
+          </small>
+        </span>
+        <Icon name="chevronRight" size={16}/>
+      </div>
+    })}
+    {!rows.length && (state.dnAs.length ? <p className="gz-hint">没有匹配的 DNA，试试其他关键词。</p> :
+      <Empty icon="dna" title="还没有 DNA" text="导入同一作者的历史文章，蒸馏出六层风格和一份写作总纲。"
+        action={<button type="button" className="gz-btn is-primary" onClick={create}>新建 DNA</button>}/>)}
+  </section>
+}
+
 export function DnaPage() {
-  const { state, activeDnaId } = useDesk()
-  const dna = state?.dnAs.find(row => row.id === activeDnaId) ?? state?.dnAs[0] ?? null
-  const [creating, setCreating] = React.useState(false)
-
-  if (!state) return null
-
-  if (!state.dnAs.length) {
-    return (
-      <div className="gz-page">
-        <header className="gz-page-head">
-          <div><span className="gz-eyebrow">写作 DNA</span><h1>先让工作台认识你</h1><p>从 20 篇以上的历史文章里，蒸馏出语言、结构、选题、素材、认知和视觉六层写法。</p></div>
-          <button type="button" className="gz-btn is-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />建立写作 DNA</button>
-        </header>
-        <div className="gz-dna-empty">
-          <div className="gz-dna-empty-copy">
-            <span className="gz-seal">稿</span>
-            <h2>不是让 AI 替你写，<br />是让它先读懂你怎么写。</h2>
-            <p>写作 DNA 是一份可检查、可修改、可导出的写作说明书。它从你的历史文章里提取证据，再归纳成六层文档。写作时，模型拿到的是这份说明书，而不是一个泛泛的「专业口吻」。</p>
-            <div className="gz-layer-cards">
-              {LAYERS.slice(0, 6).map(row => <div key={row.key}><em>{row.no}</em><b>{row.name}</b><small>{row.hint}</small></div>)}
-            </div>
-          </div>
-          <div className="gz-dna-empty-side">
-            <div className="gz-panel">
-              <h3>准备什么</h3>
-              <ol>
-                <li>20 篇以上历史文章，覆盖不同内容类型。</li>
-                <li>尽量带标题、发布日期；有原始 HTML 排版更好。</li>
-                <li>确认这些文章确实代表你想延续的写法。</li>
-              </ol>
-              <button type="button" className="gz-btn is-primary" onClick={() => setCreating(true)}><Icon name="upload" size={15} />导入语料</button>
-              <p className="gz-hint">原文和产物只写在本机 <code>~/.dsh/gzh-desk/</code>，不会上传到第三方。</p>
-            </div>
-          </div>
-        </div>
-        {creating ? <CreateDnaDialog onClose={() => setCreating(false)} /> : null}
-      </div>
-    )
+  const {state,selectedDnaId,dnaJobs} = useDesk()
+  const rows = state.dnAs
+  const dna = rows.find(row=>row.id===selectedDnaId)
+  const [creating,setCreating] = React.useState(false)
+  const [query,setQuery] = React.useState('')
+  const [classifying,setClassifying] = React.useState(null)
+  const classify = async id=>{
+    setClassifying(id)
+    try { await classifyDomain(id) }
+    catch (error) { toast(error.message,'error') }
+    finally { setClassifying(null) }
   }
-
-  return (
-    <div className="gz-page gz-dna-page">
-      <header className="gz-page-head">
-        <div><span className="gz-eyebrow">写作 DNA</span><h1>你的写作说明书</h1><p>六层写法 + 一份总纲。语料变了，重新蒸馏即可。</p></div>
-        <button type="button" className="gz-btn is-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />新建 DNA</button>
-      </header>
-
-      <div className="gz-dna-layout">
-        <aside className="gz-dna-list">
-          {state.dnAs.map(row => (
-            <button key={row.id} type="button" className={`gz-dna-card ${row.id === dna?.id ? 'is-on' : ''}`} onClick={() => openDna(row.id)}>
-              <span className="gz-dna-card-top"><b>{row.name}</b>{row.status === 'running' ? <em><i />蒸馏中</em> : row.id === state.activeDnaId ? <em>当前</em> : null}</span>
-              <small>{row.account || '未填作者'} · {row.sources.length} 篇</small>
-              <span className="gz-dna-card-foot"><ProgressBar value={((row.quality?.passed ?? 0) / Math.max(1, row.quality?.checks?.length ?? 5)) * 100} /><i>{row.quality?.passed ?? 0}/{row.quality?.checks?.length ?? 5}</i></span>
-            </button>
-          ))}
-          <div className="gz-dna-list-note">
-            <Icon name="info" size={14} />
-            <p>写作 DNA 的方法参考 Writing DNA Skill 的六层框架；商用前请确认方法论授权。</p>
-          </div>
-        </aside>
-        {dna ? <DnaDetail key={dna.id} dna={dna} /> : <Empty icon="dna" title="选择一份 DNA" />}
+  const [section,setSection] = React.useState('layers')
+  const [layer,setLayer] = React.useState(null)
+  const current = layer ?? (dna?.layers?.writing ? 'writing' : 'l1')
+  const activeJob = rows.find(row=>dnaJobs[row.id]?.status==='running' || row.status==='running')
+  React.useEffect(()=>{
+    if (activeJob) pollDna(activeJob.id)
+  },[activeJob?.id])
+  React.useEffect(()=>{
+    setLayer(null)
+    setSection('layers')
+    if (rows.length<2) setQuery('')
+  },[selectedDnaId,rows.length])
+  const term = rows.length>1 ? query.trim().toLowerCase() : ''
+  const visible = rows.filter(row=>[styleText(row.name),row.account,row.domain,row.niche].join(' ').toLowerCase().includes(term))
+  const choose = id=>{setLayer(id); setSection('layers')}
+  const create = ()=>setCreating(true)
+  const icons = ['write','layers','ideas','book','eye','image']
+  const nodes = dna ? LAYERS.slice(0,6).map((row,i)=>({id:row.key,name:row.name,icon:icons[i]}))
+    : visible.map(row=>({id:row.id,name:styleText(row.name),icon:'dna'}))
+  return <Workroom lab title="蒸馏实验室" note={dna?'点击分层查看写法':'选择一份 DNA 查看详情'}
+    working={Boolean(activeJob || classifying)} status={classifying ? '归纳领域中' : activeJob ? dnaStatus(activeJob,dnaJobs[activeJob.id]) : rows.length+' 份 DNA'}
+    action={<button type="button" className="gz-btn is-small" onClick={create}><Icon name="plus" size={14}/>新建 DNA</button>}
+    nodes={nodes} active={dna && section==='layers' ? current : null} onSelect={dna ? choose : openDna}
+    onAgent={()=>dna ? choose('writing') : create()} agentLabel={dna?'查看写作总纲':'新建 DNA'}
+    tabs={dna ? [['layers','写作风格'],['sources','语料库'],['checks','蒸馏检查']] : null}
+    tab={dna ? section : 'library'} onTab={setSection}>
+    {dna ? <>
+      <div className="gz-library-back">
+        <button type="button" onClick={()=>openDna(null)}><Icon name="chevronLeft" size={15}/>DNA 列表</button>
+        <strong>{styleText(dna.name)}</strong>
       </div>
-
-      {creating ? <CreateDnaDialog onClose={() => setCreating(false)} /> : null}
-    </div>
-  )
+      <DnaDetail key={dna.id} dna={dna} tab={current} setTab={choose} section={section}/>
+    </> : <DnaLibrary rows={visible} query={query} setQuery={setQuery} create={create} classifying={classifying} classify={classify}/>}
+    {creating && <CreateDnaDialog onClose={()=>setCreating(false)}/>}
+  </Workroom>
 }

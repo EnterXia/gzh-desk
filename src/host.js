@@ -1,6 +1,7 @@
 import { articleDna, hasStyle } from '../shared/writing-style.js'
-import { editorialJobs, prepareJob, validateReport } from './editorial.js'
-// 公众号工作台 host 半片：/gzh-desk/* 接口、文件服务、模型调用和 DNA 蒸馏。
+import { gatherHotlist, gatherWeb } from './topics.js'
+import { readDocument, editorialJobs, prepareJob, validateReport } from './editorial.js'
+// 公众号工作台 host 半片：/gzh-desk/* 接口、文件服务、模型调用和 风格蒸馏。
 import { createReadStream } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { stat, writeFile } from 'node:fs/promises'
@@ -215,7 +216,7 @@ async function route(ctx, store, settings, dna, radar, req, res) {
       const id = url.searchParams.get('id') || ''
       const state = await store.read()
       const target = state.dnAs.find(row => row.id === id)
-      if (!target) return json(res, 404, { error: 'DNA 不存在' })
+      if (!target) return json(res, 404, { error: '风格档案不存在' })
       return json(res, 200, { status: dna.status(id) ?? { id, status: target.status, ...(target.progress ?? {}), error: target.error } })
     }
     if (path === 'article/preview') {
@@ -365,7 +366,7 @@ async function route(ctx, store, settings, dna, radar, req, res) {
       return json(res, 200, { dna: publicState({ dnAs: [created], articles: [], ideas: [], assets: [], profile: state.profile }).dnAs[0], state: publicState(state) })
     }
     case 'dna/run': {
-      if (!modelInfo(ctx, 'dna')) return json(res, 400, { error: '「DNA 蒸馏」还没有可用模型，请先在设置的模型分区里选择。' })
+      if (!modelInfo(ctx, 'dna')) return json(res, 400, { error: '「蒸馏实验室」还没有可用模型，请先在设置的模型分区里选择。' })
       const stages = Array.isArray(body?.stages) ? body.stages.map(String) : null
       const status = await dna.run(String(body.id || ''), { stages })
       return json(res, 200, { status })
@@ -382,6 +383,11 @@ async function route(ctx, store, settings, dna, radar, req, res) {
       const result = await dna.removeSource(String(body.id || ''), String(body.sourceId || ''))
       return json(res, 200, { ...result, state: publicState(await store.read()) })
     }
+    case 'dna/domain': {
+      if (!modelInfo(ctx, 'dna')) return json(res, 400, { error:'请先在设置中为蒸馏实验室选择模型' })
+      const domain = await dna.classifyDomain(String(body.id || ''))
+      return json(res, 200, { domain, state:publicState(await store.read()) })
+    }
     case 'dna/reanalyze': {
       const result = await dna.reanalyze(String(body.id || ''))
       return json(res, 200, { dna: publicState({ dnAs: [result], articles: [], ideas: [], assets: [], profile: {} }).dnAs[0], state: publicState(await store.read()) })
@@ -393,7 +399,7 @@ async function route(ctx, store, settings, dna, radar, req, res) {
     case 'dna/export': {
       const state = await store.read()
       const target = state.dnAs.find(row => row.id === body.id)
-      if (!target) return json(res, 404, { error: 'DNA 不存在' })
+      if (!target) return json(res, 404, { error: '风格档案不存在' })
       const result = await exportDna(target, await settings.get())
       if (body.reveal) reveal(result.dir)
       return json(res, 200, result)
@@ -446,6 +452,19 @@ async function route(ctx, store, settings, dna, radar, req, res) {
         error: probe.used ? null : (probe.reports[0]?.error ?? probe.error),
         samples: probe.items.slice(0, 5).map(row => ({ title: row.title, heat: row.heat, link: row.link })),
       })
+    }
+    case 'topics/collect': {
+      const { discovery } = await settings.get()
+      if (body.kind === 'hot') {
+        const result = await gatherHotlist({ discovery })
+        return json(res, 200, { rows:result.items, error:result.error })
+      }
+      const query = String(body.query ?? '').trim().slice(0, 1500)
+      if (!query) return json(res, 400, { error:'请输入关键词或公开文档链接' })
+      if (body.kind === 'read') return json(res, 200, { rows:[await readDocument(query,true)] })
+      if (!discovery?.useWeb) return json(res, 400, { error:'请在设置中开启联网检索' })
+      const result = await gatherWeb(ctx, { queries:[query], provider:modelInfo(ctx,'topics')?.provider })
+      return json(res, 200, { rows:result.sources, error:result.error })
     }
     case 'topics/discover': {
       // 扫描不打乱设置：方向可以临时指定，但配置以设置页保存的为准。
@@ -514,6 +533,15 @@ export async function chatTurn(ctx, store, body, settings) {
   if (task === 'chat' && !message) throw fail(400, '消息为空')
   if (!modelInfo(ctx, 'writing')) throw fail(400, '「写作与改写」还没有可用模型，请先在设置的模型分区里选择')
 
+  if (task === 'web') {
+    const query = String(body.query ?? '').trim()
+    if (!query || query.length > 120 || body.allowSearch !== true) throw fail(400,'请确认联网搜索词')
+    const enabled = (await settings?.get())?.discovery?.useWeb
+    const web = enabled
+      ? await gatherWeb(ctx,{queries:[query],provider:modelInfo(ctx,'topics')?.provider,signal:AbortSignal.timeout(30000)})
+      : {sources:[],error:'设置中未开启联网检索'}
+    return {task,engine:'search',model:'宿主搜索',data:{sources:web.sources,warning:web.error}}
+  }
   const longForm = ['draft', 'polish', 'revise'].includes(task)
   const maxTokens = longForm ? 8000 : task === 'outline' ? 2800 : task === 'title' || task === 'digest' ? 1400 : 3200
   const job = editorialJobs.has(task) ? await prepareJob(task, body, article, state, settings) : null

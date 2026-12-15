@@ -6,12 +6,12 @@ import { normalizeDirection, DEFAULT_DIRECTION } from './directions.js'
 import { SOURCES_DEFAULTS, normalizeSources } from './sources.js'
 
 /**
- * 一处功能、一个模型：写作、DNA 蒸馏、热点选题、配图分析各自独立选模型。
+ * 一处功能、一个模型：写作、风格蒸馏、热点选题、配图分析各自独立选模型。
  * provider/model 留空表示跟随 DSH 当前的默认模型，行为和以前一致。
  */
 export const MODEL_ROLES = [
   { id: 'writing', label: '写作与改写', hint: '大纲、正文、续写、润色、标题、摘要，以及写作台的对话' },
-  { id: 'dna', label: 'DNA 蒸馏', hint: '读稿、六层提炼，把历史文章压成一份写作 DNA' },
+  { id: 'dna', label: '蒸馏实验室', hint: '读稿、六层提炼，把历史文章压成一份风格档案' },
   { id: 'topics', label: '热点与选题', hint: '联网检索热点，归纳成能写的选题候选' },
   { id: 'images', label: '配图分析', hint: '看图判断配图风格和封面尺寸（需要支持图片的模型）' },
 ]
@@ -77,7 +77,7 @@ export function normalizeModels(input, current) {
   return models
 }
 
-/** 老版本只有 assistant / images 两个位置：迁移成写作 + DNA + 热点，配图沿用原设置。 */
+/** 老版本只有 assistant / images 两个位置：迁移成写作 + 风格档案 + 热点，配图沿用原设置。 */
 export function migrateLegacy(loaded) {
   const assistant = loaded?.assistant && typeof loaded.assistant === 'object' ? loaded.assistant : null
   const images = loaded?.images && typeof loaded.images === 'object' ? loaded.images : null

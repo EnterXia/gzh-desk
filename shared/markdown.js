@@ -269,7 +269,11 @@ ${note ? `<div class="note">${escapeHtml(note)}</div>` : ''}
 
 /** 非微信场景的正文 HTML（不含页面外壳），供导出页和 DNA 资料页复用。 */
 export function renderHtmlBody(markdown) {
-  return parseMarkdown(markdown).map((block) => {
+  return renderHtmlBlocks(parseMarkdown(markdown))
+}
+
+export function renderHtmlBlocks(blocks) {
+  return blocks.map((block) => {
     if (block.type === 'heading') {
       const tag = `h${Math.min(block.level + 1, 4)}`
       return `<${tag}>${renderInline(block.text)}</${tag}>`

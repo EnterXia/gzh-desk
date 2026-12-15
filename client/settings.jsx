@@ -17,7 +17,7 @@ const SECTIONS = [
 
 const ROLE_ROWS = [
   { id: 'writing', label: '写作与改写', hint: '正文、续写、润色、标题、摘要。长文建议挑上下文更长、中文更稳的模型。' },
-  { id: 'dna', label: 'DNA 蒸馏', hint: '读语料、提炼六层写作 DNA。要能一次吞下整段长文，别用参数量最小的那个。' },
+  { id: 'dna', label: '蒸馏实验室', hint: '读语料、提炼六层写作风格。要能一次吞下整段长文，别用参数量最小的那个。' },
   { id: 'topics', label: '热点与选题', hint: '看检索材料、判断什么值得写。越懂你所在行业的模型，选题越不像套话。' },
   { id: 'images', label: '配图识别', hint: '判断语料截图在文章里的功能。必须是能读图的模型，文字模型会把图读成空白。' },
 ]
@@ -187,7 +187,7 @@ export function SettingsPage() {
     try {
       const result = await clearDemo()
       setConfirmClear(false)
-      toast(`已清除示例内容：${result.removed.articles} 篇文章、${result.removed.ideas} 个选题、${result.removed.dnas} 份 DNA`)
+      toast(`已清除示例内容：${result.removed.articles} 篇文章、${result.removed.ideas} 个选题、${result.removed.dnas} 份风格档案`)
     } catch (error) {
       toast(error.message, 'error')
     } finally {
@@ -256,7 +256,7 @@ export function SettingsPage() {
             id="model"
             no="02"
             title="模型分工"
-            note="写作、DNA 蒸馏、选题、配图各自挑模型。留空就跟随 DSH 当前的默认模型；这里不保存任何 API Key。"
+            note="写作、风格蒸馏、选题、配图各自挑模型。留空就跟随 DSH 当前的默认模型；这里不保存任何 API Key。"
             actions={<button type="button" className="gz-btn is-small" onClick={refreshModels} disabled={modelsBusy}><Icon name="refresh" size={14} />{modelsBusy ? '刷新中…' : '刷新列表'}</button>}
           >
             <div className="gz-model-current">
@@ -319,7 +319,7 @@ export function SettingsPage() {
             </div>
             <div className="gz-note-block">
               <Icon name="robot" size={16} />
-              <div><b>关于失败回退</b><p>模型失败时，大纲、标题和摘要会退回本地规则；正文生成和 DNA 蒸馏不会假装成功，会直接告诉你哪一步断了。</p></div>
+              <div><b>关于失败回退</b><p>模型失败时，大纲、标题和摘要会退回本地规则；正文生成和 风格蒸馏不会假装成功，会直接告诉你哪一步断了。</p></div>
             </div>
           </Section>
 
@@ -413,14 +413,14 @@ export function SettingsPage() {
                 <button type="button" className="gz-btn is-primary" onClick={saveExport} disabled={busy === 'export'}>{busy === 'export' ? '保存中…' : '保存目录'}</button>
               </div>
             </div>
-            <p className="gz-hint">数据备份是 JSON，不包含语料原文（原文在 DNA 语料目录里）。需要完整迁移时，连同 <code>~/.dsh/gzh-desk/</code> 一起拷贝。</p>
+            <p className="gz-hint">数据备份是 JSON，不包含语料原文（原文在风格档案语料目录里）。需要完整迁移时，连同 <code>~/.dsh/gzh-desk/</code> 一起拷贝。</p>
           </Section>
 
           <Section id="data" no="05" title="示例与数据" note="第一次打开时铺了一套示例，帮你看清每个位置。开始写自己的内容后，可以把它清掉。">
             <div className="gz-data-stats">
               <div><span>文章</span><b>{formatNumber(state.articles.length)}</b></div>
               <div><span>选题</span><b>{formatNumber(state.ideas.length)}</b></div>
-              <div><span>写作 DNA</span><b>{formatNumber(state.dnAs.length)}</b></div>
+              <div><span>风格档案</span><b>{formatNumber(state.dnAs.length)}</b></div>
               <div><span>素材</span><b>{formatNumber(state.assets.length)}</b></div>
             </div>
             {state.demo && (
@@ -430,13 +430,13 @@ export function SettingsPage() {
               state.profile?.name === '山窗札记'
             ) && (
               <div className="gz-demo-box">
-                <div><b>当前包含示例内容</b><p>清除后只删除示例文章、示例选题和示例 DNA。你自己的内容不受影响；这次操作也可以撤销。</p></div>
+                <div><b>当前包含示例内容</b><p>清除后只删除示例文章、示例选题和示例风格档案。你自己的内容不受影响；这次操作也可以撤销。</p></div>
                 <button type="button" className="gz-btn is-danger" onClick={() => setConfirmClear(true)} disabled={busy === 'clear'}>清除示例内容</button>
               </div>
             )}
             <div className="gz-note-block">
               <Icon name="layers" size={16} />
-              <div><b>本地数据位置</b><p><code>~/.dsh/gzh-desk/state.json</code> 保存选题、文章、DNA 和排期；<code>corpus/</code> 保存语料副本；<code>exports/</code> 保存导出结果。没有云端同步。</p></div>
+              <div><b>本地数据位置</b><p><code>~/.dsh/gzh-desk/state.json</code> 保存选题、文章、风格档案和排期；<code>corpus/</code> 保存语料副本；<code>exports/</code> 保存导出结果。没有云端同步。</p></div>
             </div>
           </Section>
 
@@ -449,13 +449,13 @@ export function SettingsPage() {
               <div><span>构建</span><b>{typeof __GZH_BUILD__ === 'undefined' ? 'dev' : __GZH_BUILD__}</b></div>
             </div>
             <div className="gz-about-copy">
-              <h3>写作 DNA 的方法来源</h3>
-              <p>六层蒸馏框架参考本地写作方法项目 <code>writing-dna-skill</code>：语言 DNA、文章结构、选题逻辑、素材策略、认知框架、视觉风格。工作台把这套方法做成可导入、可检查、可导出的流程，但方法论本身不属于本产品代码；商用或再分发前，请确认原项目的授权。</p>
+              <h3>蒸馏实验室</h3>
+              <p>支持从历史文章中蒸馏语言风格、文章结构、选题逻辑、素材策略、认知框架和视觉风格。</p>
               <h3>这个工作台不做什么</h3>
               <ul className="gz-dont-list">
                 <li>不自动发布到公众号，也不绕过微信的登录和审核。</li>
                 <li>不伪造阅读、打开率、完读率或粉丝增长。</li>
-                <li>不把「写作 DNA」做成一个黑箱风格标签；每一层都可以打开修改。</li>
+                <li>不把「风格档案」做成一个黑箱风格标签；每一层都可以打开修改。</li>
                 <li>不替作者决定写什么。它只把判断过程摆出来。</li>
               </ul>
               <h3>快捷键</h3>
@@ -473,7 +473,7 @@ export function SettingsPage() {
       {confirmClear ? (
         <Confirm
           title="清除示例内容？"
-          text="会删除示例文章、示例选题和示例 DNA。你自己的内容不受影响；操作完成后仍可用 ⌘Z 撤销。"
+          text="会删除示例文章、示例选题和示例风格档案。你自己的内容不受影响；操作完成后仍可用 ⌘Z 撤销。"
           confirmLabel="清除示例"
           onConfirm={clearSample}
           onClose={() => setConfirmClear(false)}

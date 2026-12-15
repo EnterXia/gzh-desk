@@ -1,3 +1,4 @@
+import { Workroom } from './workroom.jsx'
 // 选题页：每天从热搜里挑一轮，挑出来的题带着「为什么现在值得写」。
 import React from 'react'
 import { dispatchOps, loadSettings, openArticle, radarLatest, runDiscovery, saveSettings, setDesk, toast, useDesk } from './desk.js'
@@ -15,8 +16,6 @@ const FILTERS = [
   { id: 'used', label: '已用' },
 ]
 
-const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-
 const isToday = iso => {
   if (!iso) return false
   const date = new Date(iso)
@@ -31,13 +30,8 @@ const clockOf = iso => {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
-function todayEyebrow() {
-  const now = new Date()
-  return `${now.getMonth() + 1} 月 ${now.getDate()} 日 ${WEEK[now.getDay()]}`
-}
-
 /** 一圈一圈的雷达：外环、中环、扫描扇面、两个忽明忽暗的亮点，中间是真实的秒数。 */
-function Dial({ state = 'idle', seconds = 0 }) {
+export function Dial({ state = 'idle', seconds = 0, core = null }) {
   return (
     <div className={`gz-dial is-${state}`} aria-hidden="true">
       <span className="gz-dial-face" />
@@ -45,7 +39,7 @@ function Dial({ state = 'idle', seconds = 0 }) {
       <span className="gz-dial-sweep" />
       <span className="gz-dial-blip" style={{ '--gz-angle': '38deg' }} />
       <span className="gz-dial-blip is-second" style={{ '--gz-angle': '196deg' }} />
-      <b className="gz-dial-core">{seconds ? `${seconds}s` : '—'}</b>
+      <b className="gz-dial-core">{core ?? (seconds ? `${seconds}s` : '—')}</b>
     </div>
   )
 }
@@ -111,7 +105,7 @@ function ReadyStage({ result, direction, taken, busy, onOpen, onBegin, onScan, o
         </div>
         <div className="gz-brief-actions">
           <button type="button" className="gz-btn is-small" onClick={onScan}><Icon name="refresh" size={14} />重扫</button>
-          {left ? <button type="button" className="gz-btn is-small" onClick={onTakeAll}>先收进选题池</button> : null}
+          {left ? <button type="button" className="gz-btn is-small" onClick={onTakeAll}>先收进话题库</button> : null}
         </div>
       </div>
       <div className="gz-picks">
@@ -161,7 +155,7 @@ function ReadyStage({ result, direction, taken, busy, onOpen, onBegin, onScan, o
 
 /**
  * 卡片的详情：把一条候选的全部判断摊开——为什么现在写、准备怎么写、写给谁。
- * 点「开始创作」就直接进稿纸，不再绕回选题池。
+ * 点「开始创作」就直接进稿纸，不再绕回话题库。
  */
 function PickDetail({ row, direction, busy, onClose, onBegin, onCollect }) {
   const fields = [
@@ -177,7 +171,7 @@ function PickDetail({ row, direction, busy, onClose, onBegin, onCollect }) {
       width={580}
       footer={(
         <>
-          <button type="button" className="gz-linkbtn" onClick={() => onCollect(row)} disabled={busy}>先收进选题池</button>
+          <button type="button" className="gz-linkbtn" onClick={() => onCollect(row)} disabled={busy}>先收进话题库</button>
           <button type="button" className="gz-btn is-primary" onClick={() => onBegin(row)} disabled={busy}>
             <Icon name="write" size={14} />{busy ? '建稿中…' : '开始创作'}
           </button>
@@ -240,7 +234,7 @@ function ErrorStage({ message, onScan }) {
   )
 }
 
-/** 一轮发现的候选：点「开始创作」直接建稿，点「先收进选题池」就先存着。 */
+/** 一轮发现的候选：点「开始创作」直接建稿，点「先收进话题库」就先存着。 */
 function acceptIdea(row) {
   return {
     type: 'idea.add',
@@ -376,7 +370,15 @@ export function IdeasPage() {
   const [busy, setBusy] = React.useState('')
   const [overview, setOverview] = React.useState([])
   const [probing, setProbing] = React.useState(true)
-  const [browse, setBrowse] = React.useState(false)
+  const [tab,setTab] = React.useState('hot')
+  const [boardId,setBoardId] = React.useState(null)
+  const [ready,setReady] = React.useState(Boolean(settings))
+  const [reading,setReading] = React.useState(false)
+  const [requested,recommend] = React.useState(false)
+  const switchTab = next=>{
+    setTab(next)
+    if (next==='recommend') recommend(true)
+  }
   const sources = resolveSources(settings?.discovery?.sources)
   const [srcOpen, setSrcOpen] = React.useState(false)
   // 热源在弹窗里改，点「保存」才落盘：不然改个源名每敲一个字都在存设置。
@@ -396,6 +398,7 @@ export function IdeasPage() {
   // 指令台（⌘K）里点了「记下一个选题」，到这里把输入框打开。
   React.useEffect(() => {
     if (!pending) return
+    setTab('pool')
     setDialog({ idea: null })
     setDesk({ pendingNewIdea: false })
   }, [pending])
@@ -407,7 +410,7 @@ export function IdeasPage() {
 
   React.useEffect(() => {
     if (settings) return
-    loadSettings().catch(() => {})
+    loadSettings().catch(() => {}).finally(()=>setReady(true))
   }, [settings])
 
   /** 把一轮扫描期间的阶段、秒数、检索词摊开：页面靠它转圈。 */
@@ -469,8 +472,9 @@ export function IdeasPage() {
     watch(target)
   }, [watch])
 
-  // 打开页面先看今天扫过没有；没扫过就直接扫一轮——「每天都是新的选题」不用点。
+  // 查看原榜和话题库时不发起模型推荐。
   React.useEffect(() => {
+    if (!requested) return
     let cancelled = false
     setProbing(true)
     radarLatest(dir).then(data => {
@@ -487,7 +491,7 @@ export function IdeasPage() {
     })
     return () => { cancelled = true }
     // 只在进页面和切方向时跑
-  }, [dir, startScan, watch])
+  }, [requested, dir, startScan, watch])
 
   const pickDir = id => {
     if (id === dir) return
@@ -498,10 +502,10 @@ export function IdeasPage() {
 
   const take = async row => {
     try {
-      await dispatchOps([acceptIdea(row)], { label: '收进选题池' })
+      await dispatchOps([acceptIdea(row)], { label: '收进话题库' })
       setTaken(current => new Set(current).add(row.title))
       setDetail(null)
-      toast('已收进选题池')
+      toast('已收进话题库')
     } catch (error) {
       toast(error.message, 'error')
     }
@@ -542,13 +546,13 @@ export function IdeasPage() {
     const rest = (result?.topics ?? []).filter(row => !taken.has(row.title))
     if (!rest.length) return
     try {
-      await dispatchOps(rest.map(acceptIdea), { label: `收进选题池 ${rest.length} 条` })
+      await dispatchOps(rest.map(acceptIdea), { label: `收进话题库 ${rest.length} 条` })
       setTaken(current => {
         const next = new Set(current)
         for (const row of rest) next.add(row.title)
         return next
       })
-      toast(`已收进选题池 ${rest.length} 条`)
+      toast(`已收进话题库 ${rest.length} 条`)
     } catch (error) {
       toast(error.message, 'error')
     }
@@ -574,46 +578,25 @@ export function IdeasPage() {
   const list = fresh && result.topics?.length ? result.topics : []
   const customEmpty = dir === 'custom' && !(settings?.discovery?.keywords ?? '').trim()
 
+  const active = sources.find(row=>row.id===boardId) ?? sources[0]
+  const showBoard = id=>{setBoardId(id); switchTab('hot')}
+  const marks = {baidu:'百',toutiao:'头',douyin:'♪',ithome:'IT',sspai:'π',douban:'豆'}
   return (
-    <div className="gz-page gz-ideas-page">
-      <header className="gz-page-head">
-        <div>
-          <span className="gz-eyebrow">{todayEyebrow()}</span>
-          <h1>今天写什么</h1>
-          <p>从今日热搜里选一个角度，看看为什么值得写。</p>
-        </div>
-        <svg className="gz-manuscript" viewBox="0 0 230 108" fill="none" aria-hidden="true">
-          <ellipse cx="120" cy="93" rx="92" ry="6" fill="currentColor" opacity=".07" />
-          <g strokeLinejoin="round" strokeLinecap="round">
-            <path d="M35 78 82 12l91 14-37 72Z" fill="#cfddff" stroke="#93b1f6" />
-            <path d="M46 91 69 23l99-16-18 77Z" fill="white" stroke="currentColor" strokeWidth="1.5" />
-            <path d="m81 34 39-6" stroke="currentColor" strokeWidth="5" />
-            <path d="m78 45 68-10M74 54l69-9M71 63l30-4" stroke="#b6cafa" strokeWidth="3" />
-            <path d="M65 78q37-22 23-9t10 0q5-3 1 2l18-6" stroke="currentColor" strokeWidth="1.7" />
-            <g transform="translate(117 65) rotate(-30)">
-              <path d="M0 0 17-8l10 8-10 8Z" fill="#ffcc73" stroke="#885418" />
-              <path d="M0 0h12" stroke="#885418" />
-              <rect x="20" y="-8" width="78" height="16" rx="7" fill="currentColor" />
-              <path d="M24-8V8M68-8V8" stroke="#142e73" strokeWidth="4" />
-              <path d="M75-4h17" stroke="white" strokeWidth="2" />
-            </g>
-            <path d="M38 27v16m-8-8h16m136 35v12m-6-6h12" stroke="currentColor" strokeWidth="2" />
-          </g>
-        </svg>
-      </header>
-
-      <div className="gz-board-switch">
-        <div className="gz-tabs" role="group" aria-label="浏览方式">
-          <button type="button" aria-pressed={!browse} className={!browse ? 'is-on' : ''} onClick={() => setBrowse(false)}>智能推荐</button>
-          <button type="button" aria-pressed={browse} className={browse ? 'is-on' : ''} onClick={() => setBrowse(true)}>分榜浏览</button>
-        </div>
-        <button type="button" className="gz-linkbtn" onClick={() => { setSrcDraft(settings?.discovery?.sources ?? null); setSrcOpen(true) }}>
-          <Icon name="settings" size={14} />管理热源 · {sources.length}
-        </button>
+    <Workroom title="热点追踪" note="点击站点查看榜单"
+      status={scanning ? '正在搜集选题' : reading ? '读取榜单中' : sources.length+' 个热源'}
+      working={scanning || reading} gathering={scanning} nodes={sources.map(row=>({...row,mark:marks[row.id]}))}
+      active={tab==='hot' ? active?.id : null} onSelect={showBoard}
+      onAgent={()=>switchTab('recommend')} agentLabel="查看智能推荐"
+      tabs={[[ 'hot','热门榜单' ],['recommend','智能推荐'],['pool','话题库 · '+ideas.length]]}
+      tab={tab} onTab={switchTab}
+      action={<button type="button" className="gz-btn is-small" onClick={() => { setSrcDraft(settings?.discovery?.sources ?? null); setSrcOpen(true) }}>
+        <Icon name="settings" size={14} />管理热源
+      </button>}>
+      <div hidden={tab!=='hot'}>
+        {ready && <Board key={JSON.stringify(settings?.discovery?.sources)} sources={sources} ideas={ideas} onTake={take}
+          id={active?.id} setId={showBoard} onLoading={setReading}/>}
       </div>
-      {browse ? (
-        <Board key={JSON.stringify(settings?.discovery?.sources)} sources={sources} ideas={ideas} onTake={take} />
-      ) : <>
+      {tab==='recommend' && <>
         <div className="gz-dirs-bar">
           <nav className="gz-dirs" aria-label="热点方向">
             {DIRECTIONS.map(row => {
@@ -662,9 +645,9 @@ export function IdeasPage() {
 
       </>}
 
-      <section className="gz-panel gz-pool">
+      {tab==='pool' && <section className="gz-panel gz-pool">
         <div className="gz-panel-head">
-          <h2>选题池</h2>
+          <h2>话题库</h2>
           <span>{ideas.length} 条 · 待写 {ideas.filter(row => row.status === 'open').length}</span>
           <button type="button" className="gz-btn is-small" onClick={() => setDialog({ idea: null })}><Icon name="plus" size={14} />记下选题</button>
         </div>
@@ -690,12 +673,12 @@ export function IdeasPage() {
         ) : (
           <Empty
             icon="ideas"
-            title={query ? '没有搜到匹配的选题' : '选题池还是空的'}
-            text={query ? '换个关键词，或者收一条上面的热搜。' : '在上面扫一轮热搜，或者自己记一条。'}
+            title={query || filter!=='all' ? '没有匹配的选题' : '话题库还是空的'}
+            text={query ? '换个关键词，或者收一条上面的热搜。' : '从热门榜单收录，或者自己记一条。'}
             action={<button type="button" className="gz-btn is-primary" onClick={() => setDialog({ idea: null })}><Icon name="plus" size={15} />记下第一条</button>}
           />
         )}
-      </section>
+      </section>}
 
       {detail ? (
         <PickDetail
@@ -746,7 +729,7 @@ export function IdeasPage() {
       ) : null}
       {dialog ? <IdeaDialog idea={dialog.idea} onClose={() => { setDialog(null); refreshOverview() }} /> : null}
       {confirm ? <ConfirmDelete idea={confirm.idea} onClose={() => setConfirm(null)} /> : null}
-    </div>
+    </Workroom>
   )
 }
 

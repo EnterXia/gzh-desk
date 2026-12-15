@@ -51,3 +51,11 @@ test('模型没说人话就报错，让 dna-run 记警告并保留原值', async
   await assert.rejects(() => summarizeProfile(ctxReturning('我看不出这个号在写什么。'), DNA), /JSON/)
   await assert.rejects(() => summarizeProfile(ctxReturning('{"niche":"","audience":"  "}'), DNA), /没有归纳出领域与读者/)
 })
+
+test('主领域和具体内容方向分开，拒绝把关键词列表当成主领域', async () => {
+  const result = await summarizeProfile(ctxReturning('{"domain":"AI 科技领域","niche":"AI 工具实测 + Agent 工作流"}'), DNA)
+  assert.equal(result.domain,'AI 科技')
+  assert.equal(result.niche,'AI 工具实测 + Agent 工作流')
+  const invalid = await summarizeProfile(ctxReturning('{"domain":"书评+电影","niche":"书评 + 影评"}'), DNA)
+  assert.equal(invalid.domain,'')
+})

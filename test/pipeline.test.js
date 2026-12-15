@@ -322,3 +322,79 @@ test('仅写入正文的旧记录补跑三个步骤，用已保存正文且不�
     assert.ok(needsFinalization({ ...old, steps: { ...read(), [task]: { ended: 12, round: 1 } } }))
   }
 })
+
+const assignment = {brief:'保留作者原话',reason:'已有材料足够',hunt:false,research:false,query:''}
+const model = data => ({engine:'model',data})
+
+test('阿 Q 派工，筛掉不必要的改稿要求，保留定稿和盲审',async()=>{
+  const {run,calls,read}=fixture()
+  const ops=await run(({task})=>{
+    if(task==='chief') return model(assignment)
+    if(task==='fact') return model({...valid,blockers:['匿名工具需要具体名称']})
+    if(task==='decision') return model({reason:'作者明确不点名',edits:[]})
+  },{leader:true})
+  assert.deepEqual(calls.map(c=>c.task),['chief','outline','draft','fact','voice','decision','finalize','reader'])
+  assert.equal(calls[2].context.总编派工,assignment.brief)
+  assert.equal(ops[0].patch.body,'draft 正文')
+  assert.ok(read().gate.ended)
+  assert.deepEqual(Object.keys(calls.at(-1)).sort(),['articleId','automatic','draft','task','title'])
+})
+
+test('阿 Q 按需安排热榜、网络搜索和研究，断点续写复用已交稿步骤',async()=>{
+  const {run,calls,read}=fixture()
+  const sources=[{title:'资料',url:'https://go.dev/',snippet:'示例'}]
+  const respond=({task})=>{
+    if(task==='chief') return model({...assignment,hunt:true,query:'公开发布会'})
+    if(task==='web') return model({sources})
+  }
+  const options={leader:true,allowSearch:true,manual:true}
+  await assert.rejects(run(respond,options),e=>e.checkpoint==='hypothesis')
+  await run(respond,{...options,resume:read(),approved:['hypothesis','outline','audit0','save']})
+  assert.deepEqual(calls.slice(0,5).map(c=>c.task),['chief','hunter','web','research','outline'])
+  assert.equal(calls[2].query,'公开发布会')
+  assert.deepEqual(calls[3].sources,sources)
+  assert.equal(calls[4].context.方向假设.topic,'选题')
+  assert.ok(read().reader.ended)
+})
+
+test('未允许搜索时不外发关键词，只转交阿 Q 采纳的修改项',async()=>{
+  const {run,calls}=fixture()
+  await run(({task})=>{
+    if(task==='chief') return model({...assignment,query:'不应外发'})
+    if(task==='fact') return model({...valid,edits:['核对年份','补工具名称']})
+    if(task==='decision') return model({reason:'年份错误',edits:['核对年份']})
+  },{leader:true})
+  assert.ok(!calls.some(c=>c.task==='web'))
+  const revisions=calls.filter(c=>c.task==='revise')
+  assert.equal(revisions.length,2)
+  assert.deepEqual(revisions[0].review.edits,['核对年份'])
+  assert.equal(calls.at(-1).task,'reader')
+})
+
+test('风格建议不单独触发总编返工，保留正文时不重派前序任务',async()=>{
+  const {run,calls,read}=fixture()
+  await run(({task})=>{
+    if(task==='chief') return model(assignment)
+    if(task==='voice') return model({...valid,edits:['改掉第一人称']})
+  },{leader:true})
+  assert.ok(!calls.some(c=>['decision','revise'].includes(c.task)))
+  calls.length=0
+  await run(null,{leader:true,keepRound:0,resume:{outline:read().outline,draft:read().draft}})
+  assert.deepEqual(calls.map(c=>c.task),['finalize','reader'])
+})
+
+test('总编输出限定为可执行派工与修订决定，忽略模型自行添加的动作',()=>{
+  assert.deepEqual(validateReport('chief',{...assignment,publish:true}),assignment)
+  assert.throws(()=>validateReport('chief',{...assignment,hunt:'false'}))
+  assert.throws(()=>validateReport('decision',{reason:'改',edits:'改标题'}))
+})
+
+test('搜索不可用仍会告知研究员资料缺口并完成交稿', async()=>{
+  const {run,read,calls}=fixture()
+  await run(({task})=>{
+    if(task==='chief') return model({...assignment,query:'公开统计'})
+    if(task==='web') return {engine:'search',data:{sources:[],warning:'未配置检索服务商'}}
+  },{leader:true,allowSearch:true})
+  assert.equal(calls.find(row=>row.task==='research').searchWarning,'未配置检索服务商')
+  assert.ok(read().gate.ended && read().reader.ended)
+})
