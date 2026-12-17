@@ -377,7 +377,15 @@ export function SettingsPage() {
             <div className="gz-toggle-list">
               <label className="gz-toggle">
                 <input type="checkbox" checked={Boolean(discovery.useWeb)} onChange={event => setDiscovery(row => ({ ...row, useWeb: event.target.checked }))} />
-                <span><b>补充联网检索</b><small>通过宿主搜索服务补充材料，可能需要单独授权。关闭后仍会直连已启用的信息源。</small></span>
+                <span><b>允许宿主联网检索</b><small>供写作和手动搜索使用，可能需要单独授权。榜单与事件趋势始终直连原站。</small></span>
+              </label>
+              <label className="gz-toggle">
+                <input type="checkbox" disabled={!discovery.useWeb} checked={!!(discovery.useWeb && discovery.supplementWeb)} onChange={event => setDiscovery(row => ({ ...row, supplementWeb: event.target.checked }))} />
+                <span><b>智能推荐补充联网检索</b><small>默认只用已启用的直连源。打开后，推荐时也会调用宿主搜索。</small></span>
+              </label>
+              <label className="gz-toggle">
+                <input type="checkbox" checked={!!discovery.sampleHourly} onChange={event => setDiscovery(row => ({ ...row, sampleHourly: event.target.checked }))} />
+                <span><b>每小时采集榜单</b><small>宿主运行时记录已启用来源的趋势，无需调用模型。关闭后仍可手动刷新。</small></span>
               </label>
               <label className="gz-toggle">
                 <input type="checkbox" checked={Boolean(discovery.auto)} onChange={event => setDiscovery(row => ({ ...row, auto: event.target.checked }))} />

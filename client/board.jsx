@@ -6,7 +6,7 @@ import { Icon } from './ui.jsx'
 
 const PAGE_SIZE = 10
 
-export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoading }) {
+export function Board({ visible=true, sources, ideas, onTake, onBegin, busy, id, setId, onLoading }) {
   const [boards, setBoards] = React.useState(new Map())
   const [saving, setSaving] = React.useState('')
   const active = sources.find(row => row.id === id)
@@ -16,23 +16,28 @@ export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoad
   const update = React.useCallback((key, patch) => {
     setBoards(current => new Map(current).set(key, patch.items ? patch : { ...current.get(key), ...patch }))
   }, [])
-  const refresh = React.useCallback((query = '') => {
+  const refresh = React.useCallback((query = '', force=false) => {
     if (!active?.searchable && board?.fetchedAt && query !== board.query) {
       update(id, { query, page: 1 })
       return
     }
     update(id, { loading: true, error: '', query, ...(query !== board?.query && { items: [] }) })
-    loadBoard(id, active?.searchable ? query : '').then(data => update(id, { ...data, query, page: 1, loading: false }))
+    loadBoard(id, active?.searchable ? query : '', force).then(data => update(id, { ...data, query, page: query===board?.query && !force ? Math.min(board.page || 1, Math.ceil(data.items.length/PAGE_SIZE) || 1) : 1, loading: false }))
       .catch(error => update(id, { error: error.message, loading: false }))
   }, [id, update, board, active?.searchable])
 
   React.useEffect(() => {
-    if (id && !board) refresh()
-  }, [board, id, refresh])
+    if (!visible || !id || board?.loading) return
+    if (!board) { refresh(); return }
+    if (board.error || board.preview) return
+    const delay = board.stale ? 2500 : Math.max(1000, (board.expiresAt || Date.now()+300000)-Date.now())
+    const timer = setTimeout(()=>refresh(board.query),delay)
+    return ()=>clearTimeout(timer)
+  }, [board, id, refresh, visible])
 
   React.useEffect(()=>{
-    onLoading(Boolean(active && (!board || board.loading)))
-  },[id,!!active,board?.loading,onLoading])
+    onLoading(Boolean(visible && active && (!board || board.loading)))
+  },[id,!!active,board?.loading,onLoading,visible])
 
   if (!active) return <div className="gz-radar gz-board-note">还没有启用的榜单，点「管理热源」选择要看的平台。</div>
 
@@ -52,23 +57,20 @@ export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoad
   }
 
   return <>
-    <nav className="gz-dirs gz-board-dirs" aria-label="选择榜单">
-      {sources.map(source => (
-        <button key={source.id} type="button" aria-pressed={source.id === id}
-          className={source.id === id ? 'is-on' : ''} onClick={() => setId(source.id)}>
-          {source.name}
-        </button>
-      ))}
-    </nav>
     <section className="gz-radar gz-board" aria-label={active.name}>
       <div className="gz-brief-head">
         <div className="gz-brief-meta" role="status">
-          <b>{active.name}</b>
+          <label className="gz-board-source">
+            <b>{active.name}</b><Icon name="chevronDown" size={16}/>
+            <select aria-label="选择榜单" value={id} onChange={event=>setId(event.target.value)}>
+              {sources.map(source=><option key={source.id} value={source.id}>{source.name}</option>)}
+            </select>
+          </label>
           <span>{!board || loading ? '正在读取…' : board.preview ? '仅显示试抓样本' : fetchedAt
             ? `${!board.query && total > items.length ? '前' : '共'} ${items.length} 条 · ${new Date(fetchedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新`
             : ''}</span>
         </div>
-        <button type="button" className="gz-btn is-small" disabled={!board || loading} onClick={() => refresh(board?.query)}>
+        <button type="button" className="gz-btn is-small" disabled={!board || loading} onClick={() => refresh(board?.query,true)}>
           <Icon name="refresh" size={13} />{error ? '重试' : '刷新'}
         </button>
       </div>
@@ -84,26 +86,37 @@ export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoad
         {board?.query && <button className="gz-linkbtn" type="button" disabled={loading}
           onClick={event => { event.currentTarget.form.elements.keyword.value = ''; refresh('') }}>清除</button>}
       </form>
-      {board?.notice && <p className="gz-board-note">{board.notice}</p>}
+      {board?.warning && <p className="gz-board-note">{board.warning}</p>}
+      {board?.stale && !error && <p className="gz-board-note">正在后台更新，当前显示上次采集的结果。</p>}
+      {board?.notice && <p className="gz-board-note gz-board-origin">{board.notice}</p>}
       {error && <p className="gz-board-note" role="alert">{error}{items.length ? '，当前显示上次的结果。' : ''}</p>}
       {board && !loading && !error && !items.length && <p className="gz-board-note">{board?.query ? '没有匹配的条目，试试其他关键词。' : '暂时没有可读的条目，换个榜单或稍后刷新。'}</p>}
       {items.slice(start, start + PAGE_SIZE).map((row, index) => {
         const saved = ideas.some(idea => idea.title === row.title)
         return (
           <div className="gz-board-row" key={row.rank ?? index}>
-            <b className={row.rank <= 3 ? 'is-top' : ''}>{row.rank ?? '·'}</b>
-            <div>
+            <b data-rank={row.rank}>{row.rank ?? '·'}</b>
+            <div className="gz-board-story">
               {/^https?:\/\//i.test(row.link)
-                ? <a href={row.link} target="_blank" rel="noopener noreferrer">{row.title} ↗</a>
-                : row.title}
-              <Publication topic={row} hideUnknown/>
+                ? <a href={row.link} target="_blank" rel="noopener noreferrer">{row.title} <span aria-hidden="true">↗</span></a>
+                : <span>{row.title}</span>}
+              <div className="gz-board-stats">
+                {row.heat && <span>{/^\d+$/.test(row.heat) ? '热度 '+Number(row.heat).toLocaleString('zh-CN') : row.heat}</span>}
+                {row.rankChange != null && <span data-movement={Math.sign(row.rankChange)}>
+                  {row.rankChange===0 ? '持平' : row.rankChange>0 ? '↑ '+row.rankChange+' 位' : '↓ '+Math.abs(row.rankChange)+' 位'}
+                </span>}
+                <Publication topic={row} hideUnknown/>
+              </div>
             </div>
-            <small>{row.heat}</small>
             <div className="gz-board-actions">
-            <button type="button" className="gz-take is-go" disabled={saved || !!saving} onClick={() => save(row)}>
-              {saved ? '已收录' : saving === row.title ? '收录中…' : '收录'}
-            </button>
-            <button type="button" className="gz-take is-go" disabled={!!busy || !!saving} onClick={()=>onBegin(boardTopic(row,active.name))}>开始创作</button>
+              <button type="button" className="gz-take" disabled={saved || !!saving} onClick={() => save(row)}
+                title={saved ? '已收录' : '收进话题库'} aria-label={saved ? '已收录' : '收进话题库'}>
+                <Icon name={saved ? 'check' : 'bookmark'} size={16}/>
+                <span>{saved ? '已收录' : saving === row.title ? '收录中…' : '收录'}</span>
+              </button>
+              <button type="button" className="gz-take is-go" disabled={!!busy || !!saving} onClick={()=>onBegin(boardTopic(row,active.name))}>
+                <Icon name="write" size={14}/>开始创作
+              </button>
             </div>
           </div>
         )

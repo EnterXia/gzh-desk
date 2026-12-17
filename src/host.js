@@ -1,3 +1,6 @@
+import { createRequire } from 'node:module'
+import { feedbackEntry } from './modules/topics/personalize.js'
+import { Collector } from './modules/topics/collector.js'
 import { WorkspaceRepository } from './repositories/workspace.js'
 import { WritingJobs } from './jobs/writing.js'
 import { chatTurn } from './modules/editorial/chat-turn.js'
@@ -164,7 +167,7 @@ function exportDirFallback() {
   return join(pluginHome(), 'exports')
 }
 
-async function route(ctx, { repository, settings, dna, radar, jobs }, req, res) {
+async function route(ctx, { repository, settings, dna, radar, jobs, collector }, req, res) {
   const url = new URL(req.url || '/', 'http://local')
   const path = url.pathname.replace(/^\/gzh-desk\/?/, '')
   const method = req.method || 'GET'
@@ -231,10 +234,14 @@ async function route(ctx, { repository, settings, dna, radar, jobs }, req, res) 
       const direction = normalizeDirection(url.searchParams.get('direction') || saved.discovery?.direction)
       return json(res, 200, { ...radar.snapshot(direction), directions: radar.overview() })
     }
+    if (path === 'topics/intelligence') {
+      const saved = await settings.get()
+      return json(res,200,await collector.dashboard(resolveSources(saved.discovery?.sources)))
+    }
     if (path === 'topics/board') {
       const saved = await settings.get()
       try {
-        const data = await readBoard(saved.discovery?.sources, url.searchParams.get('id'), undefined, url.searchParams.get('q') ?? '')
+        const data = await readBoard(saved.discovery?.sources, url.searchParams.get('id'), undefined, url.searchParams.get('q') ?? '', {collector,force:url.searchParams.get('force') === '1'})
         if (!data) return json(res, 404, { error: '该榜单未启用，请调整热源' })
         return json(res, 200, data)
       } catch (error) {
@@ -290,7 +297,7 @@ async function route(ctx, { repository, settings, dna, radar, jobs }, req, res) 
       })
     }
     if (path === 'version') {
-      return json(res, 200, { name: 'dsh-gzh-desk', version: '0.1.0' })
+      return json(res, 200, { name: 'dsh-gzh-desk', version: createRequire(import.meta.url)('../package.json').version })
     }
     return json(res, 404, { error: '接口不存在' })
   }
@@ -408,6 +415,16 @@ async function route(ctx, { repository, settings, dna, radar, jobs }, req, res) 
     case 'chat': {
       return json(res, 200, await chatTurn(ctx, repository, body, settings))
     }
+    case 'topics/feedback': {
+      const feedback = feedbackEntry(body)
+      if (!feedback) return json(res,400,{error:'请选择有效的选题和反馈方式'})
+      const updated = await settings.save({},feedback)
+      return json(res,200,{feedback:updated.feedback})
+    }
+    case 'topics/intelligence/refresh': {
+      const saved = await settings.get()
+      return json(res,200,await collector.dashboard(resolveSources(saved.discovery?.sources),true))
+    }
     case 'topics/sources/probe': {
       // 试抓：草稿直接试，不用先存设置；也可以按 id 试已经存过的源。
       const saved = await settings.get()
@@ -443,7 +460,7 @@ async function route(ctx, { repository, settings, dna, radar, jobs }, req, res) 
     case 'topics/collect': {
       const { discovery } = await settings.get()
       if (body.kind === 'hot') {
-        const result = await gatherHotlist({ discovery })
+        const result = await gatherHotlist({ discovery, collector })
         return json(res, 200, { rows:result.items, error:result.error })
       }
       const query = String(body.query ?? '').trim().slice(0, 1500)
@@ -488,7 +505,8 @@ export default {
     const repository = new WorkspaceRepository(store)
     const jobs = new WritingJobs(repository, (body, signal) => chatTurn(ctx, repository, body, settings, signal))
     const dna = new DnaRunner({ store, ctx })
-    const radar = new Radar({ ctx, store, settings })
+    const collector = new Collector()
+    const radar = new Radar({ ctx, store, settings, collector })
     settings.get().then(saved => configureModels(saved)).catch(() => {})
     settings.get().then(() => radar.sync()).catch(() => {})
     // 官方 DeepSeek 线路留了个请求扩展口子：能给它补 response_format 这一层真正的格式约束。
@@ -522,7 +540,7 @@ export default {
             json(res, rejection, { error: '未授权' })
             return
           }
-          await route(ctx, { repository, settings, dna, radar, jobs }, req, res)
+          await route(ctx, { repository, settings, dna, radar, jobs, collector }, req, res)
         } catch (error) {
           if (res.headersSent) {
             res.end()

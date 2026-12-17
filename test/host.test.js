@@ -380,3 +380,35 @@ test('专业源试抓直连官方订阅，不读取模型凭证或调用宿主�
   assert.equal(result.body.samples[0].title, '发布说明')
   assert.equal(webCalls, 0)
 })
+
+test('事件趋势接口只读缓存，刷新直连成功来源并独立报告失败，不需要模型', async t=>{
+  let requests = 0
+  t.mock.method(globalThis,'fetch',async url=>{
+    requests++
+    if (url.includes('baidu.com')) return new Response('',{status:503})
+    return new Response(JSON.stringify({word_list:[{word:'采集接口测试',hot_value:99}]}))
+  })
+  const version = await call('GET','/gzh-desk/version')
+  assert.equal(version.body.version,'0.5.0')
+  const read = await call('GET','/gzh-desk/topics/intelligence')
+  assert.equal(read.status,200)
+  assert.equal(requests,0)
+  const refresh = await call('POST','/gzh-desk/topics/intelligence/refresh',{})
+  assert.equal(refresh.status,200)
+  assert.ok(requests>0)
+  assert.ok(refresh.body.events.some(event=>event.title==='采集接口测试'))
+  assert.equal(refresh.body.health.find(source=>source.id==='baidu').error,'HTTP 503')
+})
+
+test('推荐反馈接口校验、覆盖和撤销，不改模型或热源',async()=>{
+  const before=(await call('GET','/gzh-desk/settings')).body
+  const vote=action=>call('POST','/gzh-desk/topics/feedback',{title:'反馈测试',keywords:['开源'],action})
+  assert.equal((await vote('invalid')).status,400)
+  assert.equal((await vote('like')).body.feedback[0].action,'like')
+  assert.equal((await vote('less')).body.feedback.length,1)
+  const saved=(await call('GET','/gzh-desk/settings')).body
+  assert.equal(saved.feedback[0].action,'less')
+  assert.deepEqual(saved.models,before.models)
+  assert.deepEqual(saved.discovery,before.discovery)
+  assert.equal((await vote('clear')).body.feedback.length,0)
+})

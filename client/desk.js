@@ -188,6 +188,11 @@ export async function saveSettings(patch) {
   return data
 }
 
+export async function saveTopicFeedback({title,keywords},action,dnaId) {
+  const data=await request('topics/feedback',{method:'POST',body:{title,keywords,action,dnaId}})
+  setDesk(current=>({settings:{...current.settings,feedback:data.feedback}}))
+}
+
 export async function topicsStatus() {
   return request('topics/status')
 }
@@ -209,9 +214,9 @@ export async function runDiscovery({ direction, count, keywords } = {}) {
   })
 }
 
-export async function loadBoard(id, query = '') {
+export async function loadBoard(id, query = '', force=false) {
   try {
-    return await request(`topics/board?id=${encodeURIComponent(id)}&q=${encodeURIComponent(query)}`)
+    return await request(`topics/board?id=${encodeURIComponent(id)}&q=${encodeURIComponent(query)}&force=${force ? 1 : 0}`)
   } catch (error) {
     // 桌面端可能只刷新了前端。旧试抓接口会按方向重排样本，不能标为原榜排名。
     if (query || error.status !== 404 || error.message !== '接口不存在') throw error

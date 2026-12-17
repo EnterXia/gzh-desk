@@ -532,6 +532,7 @@ export async function fetchExcerpt(url, { fetchText = defaultFetchText, signal, 
  * 一个源挂了只记在报告里，不影响别的源——热榜这东西本来就是谁快谁准就用谁。
  */
 export async function fetchHotlist({
+  collector, includeRows=false,
   sources = [],
   fetchText = defaultFetchText,
   signal,
@@ -546,11 +547,12 @@ export async function fetchHotlist({
   const settled = await Promise.all(active.map(async spec => {
     const startedAt = Date.now()
     try {
-      const rows = await readRows(spec, fetchText, signal, timeoutMs)
+      const batch = collector ? await collector.collect(spec,{timeoutMs}) : null
+      const rows = batch?.rows ?? await readRows(spec, fetchText, signal, timeoutMs)
       return {
         spec,
-        rows: rows.map(row => ({ ...row, sourceId: spec.id, sourceName: spec.name })),
-        report: { id: spec.id, name: spec.name, ok: true, count: rows.length, error: null, ms: Date.now() - startedAt },
+        rows: rows.map(row => ({ ...row, ...(batch?.stale && {stale:true}), sourceId: spec.id, sourceName: spec.name })),
+        report: { id: spec.id, name: spec.name, ok: !batch?.error, count: rows.length, error: batch?.error ?? null, ...(batch && {cached:batch.cached,stale:batch.stale,fetchedAt:batch.fetchedAt}), ms: Date.now() - startedAt },
       }
     } catch (error) {
       return {
@@ -572,6 +574,7 @@ export async function fetchHotlist({
   const { items, dropped } = aggregate(prioritize(all, terms), { limit })
   return {
     items,
+    ...(includeRows && {rows:all}),
     reports,
     used: items.length > 0,
     dropped,
@@ -579,7 +582,7 @@ export async function fetchHotlist({
   }
 }
 
-async function readRows(spec, fetchText, signal, timeoutMs, query = '') {
+export async function readRows(spec, fetchText, signal, timeoutMs, query = '') {
   if (spec.transport) {
     try {
       return await directRows(spec, fetchText, signal, timeoutMs, query)
@@ -596,15 +599,17 @@ async function readRows(spec, fetchText, signal, timeoutMs, query = '') {
 }
 
 /** 单榜按来源顺序展示，独立于模型的方向排序、去重和输入条数设置。 */
-export async function readBoard(settings, id, fetchText = defaultFetchText, query = '') {
+export async function readBoard(settings, id, fetchText = defaultFetchText, query = '', {collector,force} = {}) {
   const spec = resolveSources(settings).find(row => row.id === id)
   if (!spec) return null
   const keyword = query.trim().slice(0, 100)
-  const rows = await readRows(spec, fetchText, undefined, undefined, keyword)
+  const batch = collector ? await collector.collect(spec,{query:keyword,force}) : null
+  const rows = batch?.rows ?? await readRows(spec, fetchText, undefined, undefined, keyword)
   return {
     items: rows.slice(0, MAX_LIMIT),
-    total: rows.length,
-    fetchedAt: new Date().toISOString(),
+    total: batch?.total ?? rows.length,
+    fetchedAt: batch?.fetchedAt ?? new Date().toISOString(),
+    ...(batch && {expiresAt:batch.expiresAt,cached:batch.cached,stale:batch.stale,error:batch.error,warning:batch.warning}),
     ...(spec.transport && { notice: keyword && spec.searchable
       ? spec.name + ' 原站 API 搜索结果' : spec.note + ' · 直接读取原站，按来源顺序展示' }),
   }

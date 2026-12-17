@@ -5,6 +5,7 @@ import { statusMeta } from './format.js'
 import { useDesk } from './desk.js'
 
 const P = {
+  bookmark: 'M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z',
   ideas: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.4 1 1 1.1 1.7l.1.5h4.8l.1-.5c.1-.7.5-1.3 1.1-1.7A6 6 0 0 0 12 3Z',
   articles: 'M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h6M9 9h2',
   write: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',

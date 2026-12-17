@@ -13,6 +13,8 @@ const colors = ['#4578da','#ed6858','#27354b','#dd9241','#9770cc','#269a82','#3d
 
 export function Workroom({ lab=false, title, note, status, action, nodes, active, onSelect, working, gathering=false, onAgent, agentLabel, tabs, tab, onTab, children }) {
   const panel = React.useRef(null)
+  const hintId = React.useId()
+  const [hint,setHint] = React.useState(null)
   const selected = nodes.findIndex(node=>node.id===active)
   const activePage = pageForActive(nodes, active)
   const [page, setPage] = React.useState(activePage)
@@ -60,9 +62,22 @@ export function Workroom({ lab=false, title, note, status, action, nodes, active
             <button type="button" aria-label="下一页" disabled={currentPage>=pages-1} onClick={()=>setPage(currentPage+1)}><Icon name="chevronRight" size={13}/></button>
           </div>}
         </div>
-        <div className="gz-room-data">
+        <div className={lab ? "gz-room-data" : "gz-room-data gz-topic-panel"}>
           {tabs && <nav className="gz-side-tabs" aria-label={title+'内容'}>
-            {tabs.map(([key,label])=><button key={key} type="button" aria-pressed={tab===key} onClick={()=>onTab(key)}>{label}</button>)}
+            {tabs.map(([key,label,description],index)=>{
+              const position = ((index+0.5)/tabs.length*100)+'%'
+              return <React.Fragment key={key}>
+                <button type="button" aria-pressed={tab===key} aria-describedby={description ? hintId+key : undefined}
+                  onMouseEnter={()=>setHint(key)} onMouseLeave={()=>setHint(null)}
+                  onFocus={event=>{if (event.currentTarget.matches(':focus-visible')) setHint(key)}}
+                  onBlur={()=>setHint(null)} onKeyDown={event=>{if (event.key==='Escape') setHint(null)}}
+                  onClick={()=>{setHint(null);onTab(key)}}>{label}</button>
+                {description && <span id={hintId+key} role="tooltip" hidden={hint!==key}
+                  className="gz-room-hint" style={{left:position,transform:'translateX(-'+position+')'}}>
+                  {description}
+                </span>}
+              </React.Fragment>
+            })}
           </nav>}
           <div ref={panel} className={lab?'gz-lab-page':'gz-ideas-page'}>{children}</div>
         </div>

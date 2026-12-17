@@ -4,6 +4,7 @@ import { DISCOVERY_DEFAULTS, MODEL_ROLES } from './settings.js'
 
 export function publicSettings(settings) {
   return {
+    feedback: settings.feedback ?? [],
     models: structuredCloneSafe(settings.models),
     discovery: { ...DISCOVERY_DEFAULTS, ...(settings.discovery ?? {}) },
     exportDir: settings.exportDir ?? '',

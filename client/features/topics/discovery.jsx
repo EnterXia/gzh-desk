@@ -1,3 +1,4 @@
+import { EditorialScore, FeedbackButtons, RatingDetails, Signals } from './preference.jsx'
 import { intelligenceRoles } from '../../../src/intelligence-roles.js'
 import { Publication } from '../../publication.jsx'
 import { recommendation } from '../../../shared/writing-topic.js'
@@ -41,7 +42,7 @@ export function ScanStage({ scan }) {
     ? `逐个榜去抓，先到先用。抓到 ${banks.filter(row => row.ok).length} / ${banks.length || '—'} 个。`
     : phase === 'thinking'
       ? (scan.sourceCount ? `读了 ${scan.sourceCount} 条材料。` : '这一轮没检索到材料。') + '扫完给你几条候选，收不收由你点。'
-      : '几条检索同时跑，命中哪条算哪条。'
+      : scan.phase==='searching' ? '正在通过宿主补充检索。' : '下方是本轮选题的关注词。'
   const rows = phase === 'sources' && banks.length
     ? banks.map(row => ({ key: row.id, text: row.name, done: row.ok, count: row.count }))
     : (scan.queries ?? []).map(query => ({ key: query, text: query, done: phase !== 'searching' }))
@@ -66,14 +67,18 @@ export function ScanStage({ scan }) {
   )
 }
 
-export function ReadyStage({ beginLabel, result, direction, taken, busy, onOpen, onBegin, onScan, onTakeAll }) {
+export function ReadyStage({ feedback, beginLabel, result, direction, taken, busy, onOpen, onBegin, onScan, onTakeAll }) {
   const rows = result.topics ?? []
-  const left = rows.filter(row => !taken.has(row.title)).length
-  const banks = (result.hotlist?.reports ?? []).filter(row => row.ok && row.count)
+  const left = rows.filter(row => !taken.has(row.title) && !row.duplicate).length
+  const banks = (result.hotlist?.reports ?? []).filter(row => row.count)
+  const stale = banks.filter(row => row.stale).length
+  const supplement = result.web?.supplement
   const meta = [
     clockOf(result.generatedAt) ? `扫于 ${clockOf(result.generatedAt)}` : '',
-    banks.length ? `${banks.map(row => row.name).slice(0, 3).join('、')} ${result.hotlist.count} 条` : '',
-    result.web?.used ? `参考 ${result.web.sources.length} 条材料` : '未使用联网检索',
+    banks.length ? `直连 ${banks.length} 个来源 · ${result.hotlist.count} 条` : '',
+    stale ? `${stale} 个来源使用过期缓存` : '',
+    supplement?.enabled ? (result.web.error ? '宿主补充检索失败' : `宿主检索返回 ${supplement.count} 条`)
+      : supplement ? '未调用宿主搜索' : '',
     result.dropped ? `去重 ${result.dropped} 条` : '',
     result.partial ? '输出被截断，只留了完整的几条' : '',
   ].filter(Boolean).join(' · ')
@@ -86,7 +91,7 @@ export function ReadyStage({ beginLabel, result, direction, taken, busy, onOpen,
         </div>
         <div className="gz-brief-actions">
           <button type="button" className="gz-btn is-small" onClick={onScan}><Icon name="refresh" size={14} />重扫</button>
-          {left && onTakeAll ? <button type="button" className="gz-btn is-small" onClick={onTakeAll}>先收进话题库</button> : null}
+          {left && onTakeAll ? <button type="button" className="gz-btn is-small" onClick={onTakeAll}>收录新题 · {left}</button> : null}
         </div>
       </div>
       <div className="gz-picks">
@@ -115,11 +120,10 @@ export function ReadyStage({ beginLabel, result, direction, taken, busy, onOpen,
                 </div>
                 <h3>{row.title}</h3>
                 <Publication topic={recommendation(row,result)}/>
-                {/* 卡片上只留一个分数：理由、实操、待核实这些长文字点开详情再看，别把列表撑成文章。 */}
-                {row.assessment?.score != null && (
-                  <p className="gz-pick-score"><span>编辑推荐</span><b>{row.assessment.score}</b><i>/100</i></p>
-                )}
+                <Signals row={row}/>
+                <EditorialScore assessment={row.assessment}/>
               </div>
+              {feedback && <FeedbackButtons row={row} feedback={feedback}/>}
               <div className="gz-pick-foot">
                 <span className="gz-pick-who">{row.audience || `写给 ${direction.label} 的读者`}</span>
                 {takenNow ? (
@@ -166,9 +170,10 @@ export function PickDetail({ beginLabel, topic, row, direction, busy, onClose, o
       <div className="gz-detail">
         <h3 className="gz-detail-title">{row.title}</h3>
         <Publication topic={topic}/>
+        <Signals row={row}/>
         {topic.assessment && <div className="gz-topic-assessment">
-          <b>编辑推荐 {topic.assessment.score ?? '未评分'}/100</b>
-          {topic.assessment.reason && <p>{topic.assessment.reason}</p>}
+          <EditorialScore assessment={topic.assessment} detailed/>
+          <RatingDetails assessment={row.assessment}/>
           {topic.assessment.experiment && <p>实操建议 {topic.assessment.experiment}</p>}
           {topic.assessment.risk && <p>待核实 {topic.assessment.risk}</p>}
         </div>}

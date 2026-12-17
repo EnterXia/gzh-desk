@@ -1,4 +1,5 @@
 // 设置与业务状态分开存：清空工作台数据不应该把模型选择一起清掉。
+import { feedbackEntry } from './modules/topics/personalize.js'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pluginHome, writeFileAtomic, stamp } from './store.js'
@@ -30,6 +31,8 @@ export const DISCOVERY_DEFAULTS = {
   direction: DEFAULT_DIRECTION,
   /** 允许调用宿主提供的联网检索；关闭后仍读取已启用的直连源。 */
   useWeb: true,
+  supplementWeb: false,
+  sampleHourly: false,
   /** 自定义方向（direction = custom）用的关注词，逗号或换行分隔。 */
   keywords: '',
   /** 热点源：勾哪些内置榜、自己加了哪些，以及一轮最多交给模型多少条。 */
@@ -118,6 +121,8 @@ export function normalizeDiscovery(input, current) {
     hours: source.hours === undefined ? clampHours(prev.hours ?? DISCOVERY_DEFAULTS.hours) : clampHours(source.hours),
     count: source.count === undefined ? clampCount(prev.count ?? DISCOVERY_DEFAULTS.count) : clampCount(source.count),
     direction,
+    sampleHourly: typeof source.sampleHourly === 'boolean' ? source.sampleHourly : prev.sampleHourly ?? false,
+    supplementWeb: typeof source.supplementWeb === 'boolean' ? source.supplementWeb : prev.supplementWeb ?? false,
     useWeb: typeof source.useWeb === 'boolean' ? source.useWeb : prev.useWeb ?? DISCOVERY_DEFAULTS.useWeb,
     keywords: typeof source.keywords === 'string' ? source.keywords.slice(0, 400) : prev.keywords ?? DISCOVERY_DEFAULTS.keywords,
     sources: normalizeSources(source.sources ?? prev.sources, prev.sources),
@@ -128,6 +133,7 @@ function merge(base, patch) {
   const legacy = migrateLegacy(patch)
   const incomingModels = { ...legacy, ...(patch?.models ?? {}) }
   return {
+    feedback: base.feedback ?? [],
     models: normalizeModels(incomingModels, base.models),
     discovery: normalizeDiscovery(patch?.discovery, base.discovery),
     exportDir: typeof patch?.exportDir === 'string' ? patch.exportDir : base.exportDir,
@@ -149,15 +155,20 @@ export class Settings {
       loaded = JSON.parse(await readFile(this.file, 'utf8'))
     } catch {}
     this.value = merge(SETTINGS_DEFAULTS, loaded ?? {})
+    if (Array.isArray(loaded?.feedback)) this.value.feedback = loaded.feedback.map(feedbackEntry).filter(Boolean).slice(0,100)
     return this.value
   }
 
-  async save(patch) {
+  async save(patch, feedback=null) {
     const task = this.chain.then(async () => {
       const current = await this.get()
       const next = merge(current, patch)
-      this.value = next
+      if (feedback) {
+        const rest=current.feedback.filter(f=>f.title!==feedback.title || f.dnaId!==feedback.dnaId)
+        next.feedback=feedback.action==='clear' ? rest : [feedback,...rest].slice(0,100)
+      }
       await writeFileAtomic(this.file, JSON.stringify(next, null, 2) + '\n')
+      this.value = next
       return next
     })
     this.chain = task.catch(() => {})

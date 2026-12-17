@@ -237,3 +237,24 @@ test('还没扫过的方向，快照里 hotlist 是 null 而不是空对象', ()
   const radar = new Radar({ ctx: { get: () => null }, store: { read: async () => ({}) }, settings: { get: async () => ({}) } })
   assert.equal(radar.snapshot('health').hotlist, null)
 })
+
+test('仅开启每小时采集不调用模型，旧版允许联网也不会让推荐自动调用宿主搜索', async () => {
+  let samples = 0, searches = 0
+  const {ctx,started} = directionCtx({delay:1})
+  const get = ctx.get.bind(ctx)
+  ctx.get = name=>name==='web' ? {search:async()=>{searches++;return []}} : get(name)
+  const settings = {get:async()=>({discovery:{auto:false,sampleHourly:true,useWeb:true,direction:'ai'}})}
+  const store = {read:async()=>({profile:{},ideas:[],dnAs:[]})}
+  const radar = new Radar({ctx,store,settings,collector:{sample:async()=>{samples++}}})
+  for (const minute of [0,15,60]) await radar.tick(at(13,9,minute))
+  assert.equal(samples,2)
+  assert.equal(started.length,0)
+  const manual = new Radar({ctx,store,settings,fetchText:hotFetch})
+  const [result] = await Promise.all(['咖啡','露营'].map(keywords=>manual.run({keywords})))
+  assert.deepEqual(result.web.supplement,{enabled:false,count:0})
+  assert.equal(started.length,10)
+  assert.equal(searches,0)
+  settings.get = async()=>({discovery:{useWeb:true,supplementWeb:true,direction:'ai'}})
+  await manual.run({keywords:'咖啡'})
+  assert.ok(searches>0)
+})

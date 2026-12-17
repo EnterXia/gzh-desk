@@ -4,7 +4,9 @@ import { publicationInfo } from '../shared/publication.js'
 import { recommendation, writingTopic } from '../shared/writing-topic.js'
 import { Workroom } from './workroom.jsx'
 import React from 'react'
-import { dispatchOps, loadSettings, openArticle, radarLatest, runDiscovery, saveSettings, setDesk, toast, useDesk } from './desk.js'
+import { FeedbackHistory } from './features/topics/preference.jsx'
+import { Trends } from './features/topics/trends.jsx'
+import { dispatchOps, loadSettings, openArticle, radarLatest, runDiscovery, saveSettings, saveTopicFeedback, setDesk, toast, useDesk } from './desk.js'
 import { Empty, Icon, Modal } from './ui.jsx'
 import { Board } from './board.jsx'
 import { resolveSources } from '../src/sources.js'
@@ -38,6 +40,21 @@ function acceptIdea(row,result) {
 
 export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = {}) {
   const { state, settings, pendingNewIdea: pending } = useDesk()
+  const [voting,setVoting]=React.useState(false)
+  const dnaId=state?.activeDnaId || state?.dnAs?.[0]?.id || ''
+  const feedback={
+    entries:(settings?.feedback??[]).filter(f=>f.dnaId===dnaId),
+    pending:voting,
+    async save(row,action) {
+      if (voting) return
+      setVoting(true)
+      try {
+        await saveTopicFeedback(row,action,dnaId)
+        toast(action==='clear'?'已撤销反馈':action==='dismiss'?'已隐藏，可在「我的反馈」中撤销':'已记录，下次推荐时生效')
+      } catch(error) { toast(error.message,'error') }
+      finally { setVoting(false) }
+    },
+  }
   const [filter, setFilter] = React.useState('all')
   const [query, setQuery] = React.useState('')
   const [dialog, setDialog] = React.useState(null)
@@ -56,6 +73,7 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
   const [hours,setHours] = React.useState('all')
   const [probing, setProbing] = React.useState(true)
   const [tab,setTab] = React.useState('hot')
+  const [revision,setRevision] = React.useState(0)
   const [boardId,setBoardId] = React.useState(null)
   const [ready,setReady] = React.useState(Boolean(settings))
   const [reading,setReading] = React.useState(false)
@@ -182,6 +200,14 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
     radarLatest(dir).then(data => {
       if (cancelled || !alive.current) return
       setOverview(data.directions ?? [])
+      if (data.dnaId!=null && data.dnaId!==dnaId) {
+        setResult(null)
+        if (!tried.current.has(dnaId+'|'+dir)) {
+          tried.current.add(dnaId+'|'+dir)
+          startScan(dir)
+        }
+        return
+      }
       setResult(data)
       if (data.running) {
         watch(dir)
@@ -193,7 +219,7 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
     })
     return () => { cancelled = true }
     // 只在进页面和切方向时跑
-  }, [requested, dir, startScan, watch])
+  }, [requested, dir, dnaId, startScan, watch])
 
   const pickDir = id => {
     if (id === dir) return
@@ -251,7 +277,7 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
   }
 
   const takeAll = async () => {
-    const rest = (result?.topics ?? []).filter(row => !taken.has(row.title))
+    const rest = list.filter(row => !taken.has(row.title) && !row.duplicate)
     if (!rest.length) return
     try {
       await dispatchOps(rest.map(row=>acceptIdea(row,result)), { label: `收进话题库 ${rest.length} 条` })
@@ -284,7 +310,9 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
   const fresh = result && result.direction === dir && isToday(result.generatedAt)
   const failed = result && result.direction === dir && isToday(result.generatedAt) && result.ok === false
   const allTopics = fresh && result.topics?.length ? result.topics : []
+  const dismissed=new Set(feedback.entries.filter(f=>f.action==='dismiss').map(f=>f.title))
   const list = allTopics.filter(row=>{
+    if (dismissed.has(row.title)) return false
     if(hours==='all')return true
     const info=publicationInfo(recommendation(row,result))
     if(!info)return hours==='unknown'
@@ -296,6 +324,7 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
   const beginRecommendation = onPick ? row=>onPick(recommendation(row,result)) : begin
   const activity = scan?.activity ?? result?.activity ?? []
   const recommendations = <>
+    <FeedbackHistory feedback={feedback}/>
     <div className="gz-intel-filters">
       <label>资讯发布时间 <select value={hours} onChange={e=>setHours(e.target.value)}>
         {[['all','全部'],['6','近 6 小时'],['24','近 24 小时'],['72','近 3 天'],['168','近 7 天'],['unknown','日期不明']].map(([id,name])=><option key={id} value={id}>{name}</option>)}
@@ -341,7 +370,7 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
             <ReadyStage
               result={{...result,topics:list}}
               direction={direction}
-              taken={taken}
+              feedback={feedback} taken={taken}
               busy={busy}
               onOpen={row => setDetail(row)}
               beginLabel={beginLabel} onBegin={beginRecommendation}
@@ -350,7 +379,10 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
             />
           ) : null}
           {!scanning && !list.length && failed ? <ErrorStage message={result.error} onBoard={onBoard ?? (()=>switchTab('hot'))} onScan={() => startScan(dir)} /> : null}
-          {!scanning && allTopics.length>0 && !list.length && <p>这个时间范围暂无可用材料，可切换时间范围或查看日期不明的选题。</p>}
+          {!scanning && allTopics.length>0 && !list.length && <div className="gz-board-note">
+            {allTopics.every(row=>dismissed.has(row.title))?'本轮选题已全部隐藏，可在「我的反馈」中撤销。':'这个时间范围暂无可用材料，可切换时间范围。'}
+            <button className="gz-linkbtn" onClick={()=>startScan(dir)}>重新推荐</button>
+          </div>}
           {!scanning && !allTopics.length && !failed ? (
             <IdleStage
               direction={direction}
@@ -386,15 +418,22 @@ export function IdeasPage({ pickDirection, onPickDirection, onPick, onBoard } = 
       working={scanning || reading} gathering={scanning} nodes={tab==='recommend' ? intelligenceRoles.map(([id,name])=>({id,name,icon:'ideas'})) : sources.map(row=>({...row,mark:marks[row.id]}))}
       active={tab==='hot' ? active?.id : role} onSelect={tab==='recommend' ? setRole : showBoard}
       onAgent={()=>switchTab('recommend')} agentLabel="查看智能推荐"
-      tabs={[[ 'hot','热门榜单' ],['recommend','智能推荐'],['pool','话题库 · '+ideas.length]]}
+      tabs={[
+        ['hot','热门榜单','按平台查看原站榜单，了解各个平台现在什么最热门。'],
+        ['trends','事件趋势','把多个来源报道的同一件事放在一起，查看排名变化和 GitHub 项目的 Star 增长。'],
+        ['recommend','智能推荐','AI 结合你的账号定位、关注方向和已采集的材料，推荐值得写的选题和切入角度。'],
+        ['pool','话题库 · '+ideas.length],
+      ]}
       tab={tab} onTab={switchTab}
       action={<button type="button" className="gz-btn is-small" onClick={() => { setSrcDraft(settings?.discovery?.sources ?? null); setSrcOpen(true) }}>
         <Icon name="settings" size={14} />管理热源
       </button>}>
       <div hidden={tab!=='hot'}>
-        {ready && <Board key={JSON.stringify(settings?.discovery?.sources)} sources={sources} ideas={ideas} onTake={take} onBegin={begin} busy={busy}
+        {ready && <Board visible={tab==='hot'} key={revision+JSON.stringify(settings?.discovery?.sources)} sources={sources} ideas={ideas} onTake={take} onBegin={begin} busy={busy}
           id={active?.id} setId={showBoard} onLoading={setReading}/>}
       </div>
+      {tab==='trends' && <Trends key={JSON.stringify(settings?.discovery?.sources)} ideas={ideas} busy={busy}
+        onTake={take} onBegin={begin} onRefresh={()=>setRevision(value=>value+1)}/>}
       {tab==='recommend' && recommendationView}
 
       {tab==='pool' && <section className="gz-panel gz-pool">

@@ -1,5 +1,6 @@
 // 热点发现的调度器：手动扫一轮、按天自动扫一轮，每个方向各存一份最新候选。
 // 候选只存在内存里——它是「这一轮看到什么」，不是需要长期保存的业务数据。
+import { resolveSources } from './sources.js'
 import { modelInfo } from './ai.js'
 import { discoverTopics } from './topics.js'
 import { DIRECTION_IDS, normalizeDirection } from './directions.js'
@@ -50,12 +51,13 @@ function emptyState(direction) {
 }
 
 export class Radar {
-  constructor({ ctx, store, settings, fetchText }) {
+  constructor({ ctx, store, settings, fetchText, collector }) {
     this.ctx = ctx
     this.store = store
     this.settings = settings
     /** 热榜抓取器；测试里换成不出网的桩，生产就让它去抓。 */
     this.fetchText = fetchText
+    this.collector = collector
     /** 方向 -> 状态。每个方向各扫各的，切回来还能看到今天扫过的结果。 */
     this.states = new Map()
     this.inflight = new Map()
@@ -84,24 +86,30 @@ export class Radar {
   }
 
   /**
-   * 扫一轮。同一个方向正在扫的时候再点，就复用那一轮的结果，不重复计费；
+   * 扫一轮。同一方向只有参数一致时复用，其他请求排队；
    * 不同方向互不影响，可以各扫各的。
    */
   async run({ count, direction, keywords, source = 'manual' } = {}) {
     const settings = await this.settings.get()
     const id = normalizeDirection(direction ?? settings.discovery?.direction)
-    const running = this.inflight.get(id)
-    if (running) return running
+    const state = await this.store.read()
+    const dnaId = state.activeDnaId || state.dnAs?.[0]?.id || ''
+    const signature = JSON.stringify([dnaId, settings.feedback, settings.discovery, keywords ?? settings.discovery?.keywords, count ?? settings.discovery?.count])
+    while (this.inflight.has(id)) {
+      const running = this.inflight.get(id)
+      if (running.signature === signature) return running.task
+      await running.task.catch(() => {})
+    }
     const before = this.stateOf(id)
-    this.states.set(id, { ...before, activity:[], direction: id, running: true, phase: 'sources', error: null })
+    this.states.set(id, { ...before, activity:[], dnaId, direction: id, running: true, phase: 'sources', error: null })
     const task = (async () => {
       try {
         const result = await discoverTopics(this.ctx, {
-          state: await this.store.read(),
-          discovery: { ...(settings.discovery ?? {}), direction: id, intelligence:true, ...(keywords === undefined ? {} : { keywords }) },
+          state, feedback:settings.feedback,
+          discovery: { ...(settings.discovery ?? {}), direction: id, useWeb:!!(settings.discovery?.useWeb && settings.discovery?.supplementWeb), intelligence:true, ...(keywords === undefined ? {} : { keywords }) },
           count: Math.min(KEEP_TOPICS, Math.max(1, Number(count) || Number(settings.discovery?.count) || 6)),
           signal: AbortSignal.timeout(480_000),
-          fetchText: this.fetchText,
+          fetchText: this.fetchText, collector:this.collector,
           onPhase: patch => {
             const current = this.stateOf(id)
             this.states.set(id, {
@@ -118,7 +126,7 @@ export class Radar {
           direction: id,
           running: false,
           phase: null,
-          lastAt: result.generatedAt,
+          lastAt: result.generatedAt, dnaId,
           ok: true,
           error: null,
           topics: result.topics.slice(0, KEEP_TOPICS),
@@ -150,14 +158,18 @@ export class Radar {
         this.inflight.delete(id)
       }
     })()
-    this.inflight.set(id, task)
+    this.inflight.set(id, {signature,task})
     return task
   }
 
   /** 定时器只负责「到点没到点」，真正的判断在 shouldRun 里，方便测试。 */
   async tick(now = Date.now()) {
-    if (this.inflight.size) return null
     const settings = await this.settings.get()
+    if (this.collector && settings.discovery?.sampleHourly && (this.lastSample == null || now-this.lastSample >= 3600000)) {
+      this.lastSample = now
+      await this.collector.sample(resolveSources(settings.discovery.sources))
+    }
+    if (this.inflight.size) return null
     const direction = normalizeDirection(settings.discovery?.direction)
     if (!shouldRun(settings.discovery, this.stateOf(direction).lastAt, now)) return null
     if (!modelInfo(this.ctx, 'topics')) return null
@@ -166,7 +178,7 @@ export class Radar {
 
   async sync() {
     const settings = await this.settings.get()
-    if (!settings.discovery?.auto) {
+    if (!settings.discovery?.auto && !settings.discovery?.sampleHourly) {
       this.stop()
       return null
     }

@@ -35,3 +35,39 @@ test('情报规划、分析、策划、评估和选题主编依次交稿，真�
  assert.equal(result.web.sources[0].url,'https://github.com/example')
  assert.ok(phases.includes('evaluator'))
 })
+
+test('智能推荐把直连趋势、作者历史和偏好带入评估，补全跨源原文并排除已隐藏题目',async()=>{
+  const hot='本地模型部署工具推出新版本'
+  const title='普通电脑如何测试这次更新'
+  const prompts=[]
+  const answers=[
+    {queries:['本地部署']},{events:[]},
+    {topics:[{title,hot,basis:[1],keywords:['模型部署']},{title:'不想再看的题目'}]},
+    {ratings:[{title,fit:90,reach:70,reason:'适合现有读者'}]},
+    {titles:['不想再看的题目',title]},
+  ]
+  const ctx={get(name){
+    if(name==='agentDefaultModel')return {currentSelection:()=>({provider:'test',model:'mock'})}
+    if(name==='llm')return {prepareCall:async()=>({config:{},stream:async function*(request){
+      const answer=answers[prompts.length]
+      prompts.push(request.messages[0].content[0].text)
+      yield {type:'text-delta',text:JSON.stringify(answer)}
+    }})}
+  }}
+  const collector={collect:async spec=>({rows:['baidu','douyin'].includes(spec.id)
+    ? [{title:hot,rank:2,rankChange:5,firstSeen:10,link:'https://'+spec.id+'.test/post',snippet:'原站摘要'}] : []})}
+  const state={profile:{vertical:'数码'},activeDnaId:'author',dnAs:[{id:'author'}],ideas:[],
+    articles:[{title:'部署工具的首次实测',tags:['本地推理'],body:'不可发送的正文',dnaId:'author'}]}
+  const feedback=[{title:'不想再看的题目',action:'dismiss',keywords:[],dnaId:'author'}]
+  const result=await discoverTopics(ctx,{state,feedback,collector,discovery:{intelligence:true,useWeb:false}})
+  assert.match(prompts[2],/本地推理/)
+  assert.match(prompts[2],/不想再看的题目/)
+  assert.doesNotMatch(prompts.join(''),/不可发送的正文/)
+  assert.equal(result.topics.length,1)
+  const topic=result.topics[0]
+  assert.equal(topic.trend.sourceCount,2)
+  assert.equal(topic.trend.rise,5)
+  assert.equal(topic.basis.length,2)
+  assert.deepEqual(topic.assessment.dimensions,{fit:90,reach:70,evidence:80,freshness:null})
+  assert.equal(topic.assessment.score,80)
+})

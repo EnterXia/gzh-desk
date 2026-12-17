@@ -55,7 +55,7 @@ function parseApi(raw) {
 async function apiRows(spec, raw, fetchText, signal, timeoutMs) {
   const data = parseApi(raw)
   if (spec.id === 'github' && Array.isArray(data?.items)) return data.items.map(r => ({
-    title: r.full_name, url: r.html_url, heat: '★ ' + r.stargazers_count, snippet: r.description, publishedAt: r.created_at,
+    title: r.full_name, stars:r.stargazers_count, url: r.html_url, heat: '★ ' + r.stargazers_count, snippet: r.description, publishedAt: r.created_at,
   }))
   if (!Array.isArray(data)) throw Error('原站数据结构异常')
   if (spec.id === 'huggingface') return data.map(r => ({
@@ -103,7 +103,7 @@ export async function directRows(spec, fetchText, signal, timeoutMs = 12000, que
     seen.add(url.href)
     const publishedAt = publicationDate(row.publishedAt)
     rows.push({ title: row.title.trim().slice(0, 220), link: url.href, rank: rows.length + 1,
-      heat: row.heat ?? '', ...(row.snippet && { snippet: text(row.snippet).slice(0, 600) }), ...(publishedAt && { publishedAt }) })
+      heat: row.heat ?? '', ...(Number.isFinite(row.stars) && { stars:row.stars }), ...(row.snippet && { snippet: text(row.snippet).slice(0, 600) }), ...(publishedAt && { publishedAt }) })
     if (rows.length === 80) break
   }
   if (!rows.length && !(query && spec.searchable && !items.length)) throw Error('未返回可读条目，可能是访问验证页或原站格式变化')
