@@ -1,11 +1,14 @@
 import React from 'react'
 import { dispatchOps, toast } from '../../desk.js'
-import { Field, Heat, Icon, Modal, StatusPill } from '../../ui.jsx'
-import { formatDate } from '../../format.js'
+import { Field, Heat, Modal } from '../../ui.jsx'
+import { stages } from '../../../shared/idea-library.js'
 
-export function IdeaDialog({ idea, onClose }) {
+export function IdeaDialog({ idea, articles=[], onClose }) {
   const [form, setForm] = React.useState(() => ({
     title: idea?.title ?? '',
+    tags:(idea?.tags??[]).join('、'),
+    status:idea?.status??'open',
+    articleId:idea?.articleId??'',
     hot: idea?.hot ?? '',
     angle: idea?.angle ?? '',
     audience: idea?.audience ?? '',
@@ -22,6 +25,9 @@ export function IdeaDialog({ idea, onClose }) {
     try {
       const payload = {
         title: form.title.trim(),
+        tags:form.tags.split(/[、,，]+/).map(s=>s.trim()).filter(Boolean),
+        ...(form.status!==idea?.status && {status:form.status}),
+        ...(idea && form.articleId!==(idea.articleId??'') && {articleId:form.articleId||null}),
         hot: form.hot.trim(),
         angle: form.angle.trim(),
         audience: form.audience.trim(),
@@ -48,6 +54,20 @@ export function IdeaDialog({ idea, onClose }) {
         <Field label="题目 / 一句话">
           <input autoFocus value={form.title} onChange={update('title')} placeholder="例如：为什么收藏夹越满，越不敢开始写" maxLength={120} required />
         </Field>
+        <div className="gz-form-grid">
+          <Field label="创作阶段">
+            <select value={form.status} onChange={update('status')}>{stages.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>
+          </Field>
+          <Field label="分类标签" hint="用顿号或逗号分隔">
+            <input value={form.tags} onChange={update('tags')} placeholder="教程、实测、行业观察"/>
+          </Field>
+        </div>
+        {idea && <Field label="关联文章" hint="仅建立跳转关系，不修改原文。">
+          <select value={form.articleId} onChange={update('articleId')}>
+            <option value="">未关联</option>
+            {articles.map(a=><option key={a.id} value={a.id}>{a.title} · {a.createdAt?.slice(0,10)}</option>)}
+          </select>
+        </Field>}
         <Field label="切入角度" hint="这句话在反驳什么？你打算从哪个具体场景切进去？">
           <textarea rows={3} value={form.angle} onChange={update('angle')} placeholder="不要写「聊聊 XX」，写清楚你的判断和例子。" maxLength={400} />
         </Field>
@@ -72,38 +92,6 @@ export function IdeaDialog({ idea, onClose }) {
         </Field>
       </form>
     </Modal>
-  )
-}
-
-export function IdeaRow({ idea, onEdit, onDelete, onWrite }) {
-  return (
-    <article className="gz-idea-row">
-      <div className="gz-idea-main">
-        <div className="gz-idea-top">
-          <span className="gz-idea-heat" title={`热度 ${idea.heat}/5`}>
-            <Heat value={idea.heat} readOnly />
-            <span>{idea.heat}</span>
-          </span>
-          <h3>{idea.title}</h3>
-          {idea.hot ? <span className="gz-idea-hot">{idea.hot}</span> : null}
-          <StatusPill status={idea.status} small />
-        </div>
-        {idea.why ? <p className="gz-idea-why"><Icon name="target" size={13} />{idea.why}</p> : null}
-        <div className="gz-idea-foot">
-          <div className="gz-idea-meta">
-            {idea.audience ? <span><Icon name="user" size={13} />{idea.audience}</span> : null}
-            {idea.keywords?.length ? <span className="gz-idea-tags">{idea.keywords.map(word => <em key={word}>{word}</em>)}</span> : null}
-            <span>{idea.source || '未记来源'}</span>
-            <span>{formatDate(idea.createdAt)}</span>
-          </div>
-          <div className="gz-idea-actions">
-            {idea.status !== 'used' ? <button type="button" className="gz-btn is-small" onClick={onWrite}><Icon name="write" size={14} />开始写</button> : null}
-            <button type="button" className="gz-linkbtn" onClick={onEdit}>编辑</button>
-            <button type="button" className="gz-linkbtn is-danger" onClick={onDelete}>删除</button>
-          </div>
-        </div>
-      </div>
-    </article>
   )
 }
 

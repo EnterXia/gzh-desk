@@ -1,5 +1,6 @@
 // 热点发现的调度器：手动扫一轮、按天自动扫一轮，每个方向各存一份最新候选。
-// 候选只存在内存里——它是「这一轮看到什么」，不是需要长期保存的业务数据。
+// 运行状态留在内存，成功结果由本地历史仓库保存。
+import { authorOf, discoveryKey } from './modules/topics/recommendation-history.js'
 import { resolveSources } from './sources.js'
 import { modelInfo } from './ai.js'
 import { discoverTopics } from './topics.js'
@@ -51,7 +52,8 @@ function emptyState(direction) {
 }
 
 export class Radar {
-  constructor({ ctx, store, settings, fetchText, collector }) {
+  constructor({ ctx, store, settings, fetchText, collector, history }) {
+    this.history=history
     this.ctx = ctx
     this.store = store
     this.settings = settings
@@ -85,29 +87,60 @@ export class Radar {
     })
   }
 
-  /**
-   * 扫一轮。同一方向只有参数一致时复用，其他请求排队；
-   * 不同方向互不影响，可以各扫各的。
-   */
-  async run({ count, direction, keywords, source = 'manual' } = {}) {
+  async cachedResult(dnaId,signature,todayOnly=false) {
+    // 历史不可读时仍允许生成。写入前仓库会重新读取原文件，避免覆盖损坏的记录。
+    try {
+      return await this.history?.find(dnaId,r=>r.signature===signature &&
+        (!todayOnly || sameLocalDay(r.generatedAt,Date.now())))
+    } catch { return undefined }
+  }
+
+  // 按作者与输入条件查找，避免同方向不同关键词共用上一轮结果。
+  async latest(direction,keywords) {
+    const settings=await this.settings.get()
+    const state=await this.store.read()
+    const dnaId=authorOf(state)
+    const current=this.snapshot(direction)
+    const words=(keywords??settings.discovery?.keywords??'').trim()
+    const signature=discoveryKey(settings,state,direction,words,Number(settings.discovery?.count)||6)
+    if(current.dnaId===dnaId && current.signature===signature) return current
+    const saved=await this.cachedResult(dnaId,signature)
+    return saved ? {...saved,cached:true} : emptyState(direction)
+  }
+
+  async removeRecord(id) {
+    const dnaId=authorOf(await this.store.read())
+    await this.history.remove(dnaId,id)
+    for(const [direction,result] of this.states) {
+      if(result.recordId===id && !result.running) this.states.delete(direction)
+    }
+  }
+
+  async run({ count, direction, keywords, source = 'manual', force=false } = {}) {
     const settings = await this.settings.get()
     const id = normalizeDirection(direction ?? settings.discovery?.direction)
     const state = await this.store.read()
-    const dnaId = state.activeDnaId || state.dnAs?.[0]?.id || ''
-    const signature = JSON.stringify([dnaId, settings.feedback, settings.discovery, keywords ?? settings.discovery?.keywords, count ?? settings.discovery?.count])
+    const dnaId=authorOf(state)
+    const words=(keywords??settings.discovery?.keywords??'').trim()
+    const size=Math.min(KEEP_TOPICS,Math.max(1,Number(count)||Number(settings.discovery?.count)||6))
+    const signature=discoveryKey(settings,state,id,words,size)
+    if (!force && source==='manual' && this.history && !this.inflight.has(id)) {
+      const hit=await this.cachedResult(dnaId,signature,true)
+      if(hit) return {...hit,cached:true}
+    }
     while (this.inflight.has(id)) {
       const running = this.inflight.get(id)
       if (running.signature === signature) return running.task
       await running.task.catch(() => {})
     }
-    const before = this.stateOf(id)
-    this.states.set(id, { ...before, activity:[], dnaId, direction: id, running: true, phase: 'sources', error: null })
+    const before = emptyState(id)
+    this.states.set(id, { ...before, activity:[], dnaId, signature, keywords:words, direction: id, running: true, phase: 'sources', error: null })
     const task = (async () => {
       try {
         const result = await discoverTopics(this.ctx, {
           state, feedback:settings.feedback,
-          discovery: { ...(settings.discovery ?? {}), direction: id, useWeb:!!(settings.discovery?.useWeb && settings.discovery?.supplementWeb), intelligence:true, ...(keywords === undefined ? {} : { keywords }) },
-          count: Math.min(KEEP_TOPICS, Math.max(1, Number(count) || Number(settings.discovery?.count) || 6)),
+          discovery: { ...(settings.discovery ?? {}), direction: id, useWeb:!!(settings.discovery?.useWeb && settings.discovery?.supplementWeb), intelligence:true, keywords:words },
+          count:size,
           signal: AbortSignal.timeout(480_000),
           fetchText: this.fetchText, collector:this.collector,
           onPhase: patch => {
@@ -126,7 +159,7 @@ export class Radar {
           direction: id,
           running: false,
           phase: null,
-          lastAt: result.generatedAt, dnaId,
+          lastAt: result.generatedAt, dnaId, signature, keywords:words,
           ok: true,
           error: null,
           topics: result.topics.slice(0, KEEP_TOPICS),
@@ -140,6 +173,11 @@ export class Radar {
           hotlist: result.hotlist ?? null,
           source,
         })
+        if(this.history) {
+          const current=this.stateOf(id)
+          try { current.recordId=await this.history.save(this.snapshot(id)) }
+          catch { current.saveWarning='本轮推荐未能写入本地历史，请检查磁盘和文件权限。' }
+        }
         return this.snapshot(id)
       } catch (error) {
         this.states.set(id, {
@@ -171,7 +209,9 @@ export class Radar {
     }
     if (this.inflight.size) return null
     const direction = normalizeDirection(settings.discovery?.direction)
-    if (!shouldRun(settings.discovery, this.stateOf(direction).lastAt, now)) return null
+    if (!settings.discovery?.auto) return null
+    const previous=this.history ? await this.latest(direction) : this.stateOf(direction)
+    if (!shouldRun(settings.discovery, previous.lastAt, now)) return null
     if (!modelInfo(this.ctx, 'topics')) return null
     return this.run({ direction, source: 'auto' }).catch(() => null)
   }

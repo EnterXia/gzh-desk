@@ -1,5 +1,6 @@
 // 业务操作集中在一处：HTTP 层只做鉴权、解析和错误映射。
 // 每个 op 返回一张 receipt，前端据此更新本地快照，避免整页刷新。
+import { stages, stageFor } from '../shared/idea-library.js'
 import { writingTopic } from '../shared/writing-topic.js'
 import { charCount, qualityOf } from './dna-stats.js'
 import { randomUUID } from 'node:crypto'
@@ -7,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 const invalid = message => Object.assign(new Error(message), { status: 400 })
 
 export const ARTICLE_STATUS = ['draft', 'drafting', 'ready', 'review', 'published']
-export const IDEA_STATUS = ['open', 'writing', 'used', 'archived']
+export const IDEA_STATUS = stages.map(([id])=>id)
 export const ASSET_KINDS = ['cover', 'image', 'reference', 'font', 'other']
 
 export function newId(prefix) {
@@ -120,12 +121,30 @@ function buildAssist(op) {
  * were created so the client can navigate to them.
  */
 /** 选题的字段清洗只写一遍：新增、开始创作都从这里过，两边不会长歪。 */
+const labels=value=>Array.isArray(value) ? [...new Set(value.map(tag=>clampText(tag,24).trim()).filter(Boolean))].slice(0,20) : []
+
+function syncLinkedIdeas(state,article,now,detach=false) {
+  for(const idea of state.ideas??[]) {
+    if(idea.articleId!==article.id) continue
+    if(detach) idea.articleId=null
+    if(idea.status!=='archived') idea.status=detach?'open':stageFor(article)
+    idea.updatedAt=now
+  }
+}
+
 function buildIdea(input, now) {
   const title = clampText(input?.title, 120).trim()
   if (!title) throw invalid('选题标题不能为空')
   return {
     ...writingTopic(input),
     id: newId('idea'),
+    tags:labels(input.tags), pinned:input.pinned===true,
+    articleId:null,
+    ...(input.tracking && {tracking:{
+      sources:Array.isArray(input.tracking.sources)?input.tracking.sources.slice(0,32).map(id=>clampText(id,100)):[],sourceId:clampText(input.tracking.sourceId,100),
+      stars:Number.isFinite(input.tracking.stars)?input.tracking.stars:null,
+      rank:Number(input.tracking.rank)||null,
+    }}),
     heat: Math.min(5, Math.max(1, Number(input?.heat) || 3)),
     status: IDEA_STATUS.includes(input?.status) ? input.status : 'open',
     createdAt: now,
@@ -157,7 +176,10 @@ export function applyOps(state, ops, now = timestamp()) {
           const date = new Date(now).toDateString()
           next.writingTimes = [...article.writingTimes.filter(t => new Date(t).toDateString() !== date), now]
         }
+        const statusChanged=article.status!==next.status
+        const replaced=op.patch?.topic!==undefined && article.topic?.title!==next.topic?.title
         Object.assign(article, next, { updatedAt: now })
+        if (replaced || statusChanged) syncLinkedIdeas(state,article,now,replaced)
         receipts.push({ type: 'article.update', id: article.id, article, before })
         break
       }
@@ -165,12 +187,14 @@ export function applyOps(state, ops, now = timestamp()) {
         const index = state.articles.findIndex(row => row.id === op.id)
         if (index < 0) throw invalid(`文章不存在：${op.id}`)
         const [article] = state.articles.splice(index, 1)
+        syncLinkedIdeas(state,article,now,true)
         receipts.push({ type: 'article.delete', id: article.id, article })
         break
       }
       case 'article.publish': {
         const article = articleById(state, op.id)
         article.status = 'published'
+        syncLinkedIdeas(state,article,now)
         article.publishedAt = article.publishedAt || now
         article.updatedAt = now
         receipts.push({ type: 'article.publish', id: article.id, article })
@@ -203,7 +227,19 @@ export function applyOps(state, ops, now = timestamp()) {
       case 'idea.update': {
         const idea = ideaById(state, op.id)
         const patch = op.patch ?? {}
-        if (patch.title != null) idea.title = clampText(patch.title, 120).trim()
+        if (patch.title != null) {
+          const title=clampText(patch.title,120).trim()
+          if(!title) throw invalid('选题标题不能为空')
+          idea.title=title
+        }
+        if(patch.tags!=null) idea.tags=labels(patch.tags)
+        if(patch.notes!=null) idea.notes=clampText(patch.notes,6000)
+        if(typeof patch.pinned==='boolean') idea.pinned=patch.pinned
+        if(patch.articleId!==undefined && patch.articleId!==idea.articleId) {
+          const article=patch.articleId ? articleById(state,patch.articleId) : null
+          idea.articleId=article?.id??null
+          if (idea.status!=='archived') idea.status=article?stageFor(article):'open'
+        }
         if (patch.angle != null) idea.angle = clampText(patch.angle, 400)
         if (patch.audience != null) idea.audience = clampText(patch.audience, 80)
         if (patch.why != null) idea.why = clampText(patch.why, 240)
@@ -220,6 +256,31 @@ export function applyOps(state, ops, now = timestamp()) {
         receipts.push({ type: 'idea.update', id: idea.id, idea })
         break
       }
+      case 'idea.merge': {
+        const target=ideaById(state,op.id)
+        const other=ideaById(state,op.from)
+        if(target===other || other.status==='archived') throw invalid('请选择另一条未归档的选题')
+        if(target.articleId && other.articleId && target.articleId!==other.articleId) throw invalid('两条选题已关联不同稿件，请先核对文章')
+        const refs=[...(target.references??[]),...(other.references??[])]
+        if (other.link && other.link!==target.link) refs.push({title:other.title,url:other.link,publishedAt:other.publishedAt})
+        target.references=[...new Map(refs.filter(r=>r.url).map(r=>[r.url,r])).values()].slice(0,20)
+        target.tags=labels([...(target.tags??[]),...(other.tags??[])])
+        target.keywords=labels([...(target.keywords??[]),...(other.keywords??[])]).slice(0,6)
+        // 不能把另一条热点的名次当成当前选题的收录基线。
+        if (!target.tracking && other.tracking && target.link && target.link===other.link) target.tracking=other.tracking
+        for (const field of ['angle','hot','why','audience','assessment','link','source']) {
+          if (!target[field] && other[field]) target[field]=other[field]
+        }
+        target.pinned=Boolean(target.pinned || other.pinned)
+        if(!target.articleId && other.articleId) {
+          target.articleId=other.articleId
+          target.status=other.status
+        }
+        target.updatedAt=now
+        Object.assign(other,{mergedInto:target.id,status:'archived',pinned:false,updatedAt:now})
+        receipts.push({type:op.type,id:target.id,idea:target})
+        break
+      }
       case 'idea.delete': {
         const index = state.ideas.findIndex(row => row.id === op.id)
         if (index < 0) throw invalid(`选题不存在：${op.id}`)
@@ -227,35 +288,22 @@ export function applyOps(state, ops, now = timestamp()) {
         receipts.push({ type: 'idea.delete', id: idea.id, idea })
         break
       }
+      case 'idea.begin':
       case 'idea.toArticle': {
-        const idea = ideaById(state, op.id)
-        const article = makeArticle({
-          title: idea.title,
-          topic: idea,
-          digest: idea.angle,
-          tags: idea.keywords,
-          status: 'drafting',
-        }, state.profile, now)
-        state.articles.unshift(article)
-        idea.status = 'used'
-        idea.updatedAt = now
-        receipts.push({ type: 'idea.toArticle', id: article.id, article, idea })
-        break
-      }
-      case 'idea.begin': {
-        // 记下选题和建好草稿是同一件事：点「开始创作」的人下一眼就想看到空白稿纸，
-        // 不是先回选题池里再找一遍。分成两步还会多留一条撤销记录。
-        const idea = { ...buildIdea(op.idea, now), status: 'used' }
-        state.ideas.unshift(idea)
-        const article = makeArticle({
-          title: idea.title,
-          topic: idea,
-          digest: idea.angle,
-          tags: idea.keywords,
-          status: 'drafting',
-        }, state.profile, now)
-        state.articles.unshift(article)
-        receipts.push({ type: 'idea.begin', id: article.id, article, idea })
+        let idea=op.type==='idea.toArticle' ? ideaById(state,op.id)
+          : state.ideas.find(i=>i.title===op.idea?.title?.trim() && i.status!=='archived' &&
+            (i.link||'')===(op.idea?.link||'') && (i.angle||'')===(op.idea?.angle||''))
+        if (!idea) {
+          idea=buildIdea(op.idea,now)
+          state.ideas.unshift(idea)
+        }
+        let article=state.articles.find(row=>row.id===idea.articleId)
+        if (!article) {
+          article=makeArticle({title:idea.title,topic:idea,digest:idea.angle,tags:idea.keywords,status:'drafting'},state.profile,now)
+          state.articles.unshift(article)
+          Object.assign(idea,{articleId:article.id,status:'writing',updatedAt:now})
+        }
+        receipts.push({type:op.type,id:article.id,article,idea})
         break
       }
       case 'asset.add': {
@@ -364,6 +412,7 @@ export function opLabel(ops) {
     'idea.add': '新增选题',
     'idea.update': '修改选题',
     'idea.delete': '删除选题',
+    'idea.merge':'合并选题',
     'idea.toArticle': '选题转文章',
     'idea.begin': '开始创作',
     'asset.add': '添加素材',

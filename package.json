@@ -1,6 +1,6 @@
 {
   "name": "dsh-gzh-desk",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "private": true,
   "description": "公众号工作台：选题、写作、排版，以及从历史文章蒸馏作者风格档案的 DeepSeek Harness 插件。",
   "type": "module",

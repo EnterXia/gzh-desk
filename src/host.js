@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module'
 import { feedbackEntry } from './modules/topics/personalize.js'
+import { baseline, eventIndex } from './modules/topics/tracking.js'
+import { RecommendationHistory, authorOf } from './modules/topics/recommendation-history.js'
 import { Collector } from './modules/topics/collector.js'
 import { WorkspaceRepository } from './repositories/workspace.js'
 import { WritingJobs } from './jobs/writing.js'
@@ -229,10 +231,22 @@ async function route(ctx, { repository, settings, dna, radar, jobs, collector },
       const { article, profile } = await repository.articleContext(id)
       return json(res, 200, { html: await articleHtml(article, profile) })
     }
+    if (path === 'topics/history') {
+      const dnaId=authorOf(await repository.read())
+      const id=url.searchParams.get('id')
+      if (!id) return json(res,200,{records:await radar.history.list(dnaId)})
+      const record=await radar.history.find(dnaId,r=>r.recordId===id)
+      return record ? json(res,200,record) : json(res,404,{error:'推荐记录不存在'})
+    }
     if (path === 'topics/latest') {
       const saved = await settings.get()
       const direction = normalizeDirection(url.searchParams.get('direction') || saved.discovery?.direction)
-      return json(res, 200, { ...radar.snapshot(direction), directions: radar.overview() })
+      return json(res, 200, { ...await radar.latest(direction,url.searchParams.get('keywords')), directions: radar.overview() })
+    }
+    if (path === 'topics/health') {
+      const saved = await settings.get()
+      const {health} = await collector.status(resolveSources(saved.discovery?.sources))
+      return json(res,200,{health})
     }
     if (path === 'topics/intelligence') {
       const saved = await settings.get()
@@ -316,6 +330,17 @@ async function route(ctx, { repository, settings, dna, radar, jobs, collector },
       jobs.stop(body.id, body.runId)
       return json(res, 200, { ok: true })
     case 'ops': {
+      const saves=Array.isArray(body.ops) ? body.ops.filter(op=>['idea.add','idea.begin'].includes(op?.type) && op.idea) : []
+      if (saves.length) {
+        // 记录收录当时的本地榜单，不为收藏额外请求原站。
+        const saved=await settings.get()
+        const dashboard=await collector.dashboard(resolveSources(saved.discovery?.sources))
+        const match=eventIndex(dashboard.events)
+        for(const op of saves) {
+          const event=match(op.idea)
+          if(event) op.idea.tracking=baseline(op.idea,event)
+        }
+      }
       const result = await repository.execute(body.ops, body)
       for (const receipt of result.receipts) {
         if (receipt.type === 'article.delete') await jobs.remove(receipt.id).catch(() => {})
@@ -470,13 +495,17 @@ async function route(ctx, { repository, settings, dna, radar, jobs, collector },
       const result = await gatherWeb(ctx, { queries:[query], provider:modelInfo(ctx,'topics')?.provider })
       return json(res, 200, { rows:result.sources, error:result.error })
     }
+    case 'topics/history/delete': {
+      await radar.removeRecord(body.id)
+      return json(res,200,{ok:true})
+    }
     case 'topics/discover': {
       // 扫描不打乱设置：方向可以临时指定，但配置以设置页保存的为准。
       const saved = await settings.get()
       const direction = normalizeDirection(body.direction ?? saved.discovery?.direction)
       /* 关键词只覆盖这一轮：它和方向一起决定这一轮围绕什么搜，存不存回设置由客户端决定。 */
       const keywords = typeof body.keywords === 'string' ? body.keywords.slice(0, 120) : undefined
-      return json(res, 200, { ...await radar.run({ count: body.count, direction, keywords, source: 'manual' }), directions: radar.overview() })
+      return json(res, 200, { ...await radar.run({ count: body.count, direction, keywords, force:body.force===true, source: 'manual' }), directions: radar.overview() })
     }
     case 'ping':
       return json(res, 200, { ok: true, at: new Date().toISOString() })
@@ -506,7 +535,7 @@ export default {
     const jobs = new WritingJobs(repository, (body, signal) => chatTurn(ctx, repository, body, settings, signal))
     const dna = new DnaRunner({ store, ctx })
     const collector = new Collector()
-    const radar = new Radar({ ctx, store, settings, collector })
+    const radar = new Radar({ ctx, store, settings, collector, history:new RecommendationHistory() })
     settings.get().then(saved => configureModels(saved)).catch(() => {})
     settings.get().then(() => radar.sync()).catch(() => {})
     // 官方 DeepSeek 线路留了个请求扩展口子：能给它补 response_format 这一层真正的格式约束。

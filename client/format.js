@@ -7,8 +7,9 @@ export const STATUS = {
   published: { label: '已发布', tone: 'ink' },
   open: { label: '待写', tone: 'neutral' },
   writing: { label: '写作中', tone: 'amber' },
-  used: { label: '已用', tone: 'green' },
-  archived: { label: '归档', tone: 'neutral' },
+  research: {label:'待研究',tone:'violet'},
+  used: { label: '已完成', tone: 'green' },
+  archived: { label: '已归档', tone: 'neutral' },
 }
 
 export function statusMeta(status) {

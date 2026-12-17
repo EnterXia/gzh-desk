@@ -21,12 +21,12 @@ test('创建、更新、发布与删除文章', () => {
   assert.equal(state.articles.some(row => row.id === id), false)
 })
 
-test('选题转文章并标记已用', () => {
+test('选题转文章并标记写作中', () => {
   const state = buildSeed()
   const idea = state.ideas.find(row => row.status !== 'used')
   const [receipt] = applyOps(state, [{ type: 'idea.toArticle', id: idea.id }])
   assert.equal(receipt.article.status, 'drafting')
-  assert.equal(state.ideas.find(row => row.id === idea.id).status, 'used')
+  assert.equal(state.ideas.find(row => row.id === idea.id).status, 'writing')
   assert.equal(state.articles[0].title, idea.title)
 })
 
@@ -79,9 +79,10 @@ test('开始创作是一步：记下选题、建好草稿、把文章 id 交回�
   assert.equal(state.ideas.length, ideasBefore + 1)
   assert.equal(state.articles.length, articlesBefore + 1)
 
-  // 选题落进池子，但已经是「已用」——它不再是待办
+  // 选题与稿件关联，正文完成前保持写作中
   const idea = state.ideas[0]
-  assert.equal(idea.status, 'used')
+  assert.equal(idea.status, 'writing')
+  assert.equal(idea.articleId,receipt.id)
   assert.equal(idea.hot, 'AI 宠物视频')
   assert.equal(idea.heat, 4)
   assert.equal(idea.source, '头条热榜')

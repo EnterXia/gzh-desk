@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -257,4 +257,50 @@ test('仅开启每小时采集不调用模型，旧版允许联网也不会让�
   settings.get = async()=>({discovery:{useWeb:true,supplementWeb:true,direction:'ai'}})
   await manual.run({keywords:'咖啡'})
   assert.ok(searches>0)
+})
+
+test('重启恢复推荐、相同条件不重复计费、强制重跑、关键词隔离及历史删除',async t=>{
+  const {RecommendationHistory}=await import('../src/modules/topics/recommendation-history.js')
+  const dir=await mkdtemp(join(tmpdir(),'gzh-recs-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const {ctx,started}=directionCtx()
+  const state={activeDnaId:'A',ideas:[],dnAs:[]}
+  const settings={get:async()=>({discovery:{direction:'ai',useWeb:false,count:3,keywords:'芯片'}})}
+  const create=()=>new Radar({ctx,store:{read:async()=>state},settings,fetchText:hotFetch,history:new RecommendationHistory(join(dir,'history.json'))})
+  const result=await create().run()
+  const radar=create()
+  const restored=await radar.latest('ai')
+  assert.equal(restored.recordId,result.recordId)
+  assert.equal(restored.activity,undefined)
+  assert.equal((await radar.run()).cached,true)
+  assert.equal(started.length,5)
+  const fresh=await radar.run({force:true})
+  assert.notEqual(fresh.recordId,result.recordId)
+  await radar.run({keywords:'机器人'})
+  assert.equal(started.length,15)
+  assert.equal((await radar.history.list('A')).length,3)
+  assert.equal((await radar.latest('ai','芯片')).recordId,fresh.recordId)
+  state.activeDnaId='B'
+  assert.equal((await radar.latest('ai')).topics.length,0)
+  await assert.rejects(()=>radar.removeRecord(fresh.recordId),/不存在/)
+  state.activeDnaId='A'
+  await radar.removeRecord(fresh.recordId)
+  assert.equal((await create().latest('ai')).recordId,result.recordId)
+})
+
+test('历史文件损坏时允许推荐，提示保存失败并保留原文件',async t=>{
+  const {RecommendationHistory}=await import('../src/modules/topics/recommendation-history.js')
+  const dir=await mkdtemp(join(tmpdir(),'gzh-recs-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const file=join(dir,'history.json')
+  await writeFile(file,'[null]')
+  const {ctx}=directionCtx()
+  const store={read:async()=>({ideas:[],dnAs:[]})}
+  const settings={get:async()=>({discovery:{direction:'ai'}})}
+  const radar=new Radar({ctx,store,settings,fetchText:hotFetch,history:new RecommendationHistory(file)})
+  assert.equal((await radar.latest('ai')).topics.length,0)
+  const result=await radar.run()
+  assert.ok(result.topics.length)
+  assert.match(result.saveWarning,/未能写入/)
+  assert.equal(await readFile(file,'utf8'),'[null]')
 })

@@ -6,18 +6,19 @@ import { Icon } from './ui.jsx'
 
 const PAGE_SIZE = 10
 
-export function Board({ visible=true, sources, ideas, onTake, onBegin, busy, id, setId, onLoading }) {
+export function Board({ visible=true, sources, ideas, onTake, onBegin, busy, id, setId, onLoading, onMatch }) {
   const [boards, setBoards] = React.useState(new Map())
   const [saving, setSaving] = React.useState('')
   const active = sources.find(row => row.id === id)
   const board = boards.get(id)
+  const submitted=React.useRef(null)
 
   // 每个榜单独保存请求状态和页码，慢请求只更新自己的榜。
   const update = React.useCallback((key, patch) => {
     setBoards(current => new Map(current).set(key, patch.items ? patch : { ...current.get(key), ...patch }))
   }, [])
-  const refresh = React.useCallback((query = '', force=false) => {
-    if (!active?.searchable && board?.fetchedAt && query !== board.query) {
+  const refresh = React.useCallback((query = '', force=false, local=false) => {
+    if (!active?.searchable && board?.fetchedAt && !force && (local || query !== board.query)) {
       update(id, { query, page: 1 })
       return
     }
@@ -36,15 +37,23 @@ export function Board({ visible=true, sources, ideas, onTake, onBegin, busy, id,
   }, [board, id, refresh, visible])
 
   React.useEffect(()=>{
-    onLoading(Boolean(visible && active && (!board || board.loading)))
+    onLoading(visible && active && (!board || board.loading)
+      ? (active.searchable && board?.query ? 'search' : 'board') : false)
   },[id,!!active,board?.loading,onLoading,visible])
 
-  if (!active) return <div className="gz-radar gz-board-note">还没有启用的榜单，点「管理热源」选择要看的平台。</div>
+
 
   const { items: rows = [], page = 1, loading, error, fetchedAt, total } = board ?? {}
   const items = board?.query && !active.searchable
     ? rows.filter(row => [row.title, row.snippet].join(' ').toLowerCase().includes(board.query.toLowerCase()))
     : rows
+  React.useEffect(()=>{
+    if(!visible || submitted.current!==id) { submitted.current=null;return }
+    if(!board || loading)return
+    submitted.current=null
+    onMatch?.(error?[]:[id],error?'读取失败':(active.searchable?'搜索':'筛选')+' · '+items.length+' 条',!!error)
+  },[visible,id,board,onMatch])
+  if (!active) return <div className="gz-radar gz-board-note">还没有启用的榜单，点「管理热源」选择要看的平台。</div>
   const pages = Math.ceil(items.length / PAGE_SIZE)
   const start = (page - 1) * PAGE_SIZE
   const save = async row => {
@@ -76,7 +85,10 @@ export function Board({ visible=true, sources, ideas, onTake, onBegin, busy, id,
       </div>
       <form key={id} className="gz-dirs-kw" onSubmit={event => {
         event.preventDefault()
-        if (!loading) refresh(event.currentTarget.elements.keyword.value.trim())
+        if (!loading) {
+          submitted.current=id
+          refresh(event.currentTarget.elements.keyword.value.trim(),false,true)
+        }
       }}>
         <label><Icon name="search" size={14} />
           <input name="keyword" type="search" maxLength={100} defaultValue={board?.query || ''}

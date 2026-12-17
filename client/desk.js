@@ -198,18 +198,21 @@ export async function topicsStatus() {
 }
 
 /** 某个方向今天扫到的结果（手动或自动都一样），工作台重开也能看到。 */
-export async function radarLatest(direction) {
-  return request(`topics/latest${direction ? `?direction=${encodeURIComponent(direction)}` : ''}`)
+export async function radarLatest(direction,keywords) {
+  const params=new URLSearchParams()
+  if(direction) params.set('direction',direction)
+  if(keywords!=null) params.set('keywords',keywords)
+  return request('topics/latest?'+params)
 }
 
-/** 扫一轮热点发现。不传 count 就用设置里的候选数；结果不落库，采纳与否交给用户。 */
-export async function runDiscovery({ direction, count, keywords } = {}) {
+/** 扫一轮热点发现。不传 count 就用设置里的候选数；历史和话题库分别保存。 */
+export async function runDiscovery({ direction, count, keywords, force=false } = {}) {
   return request('topics/discover', {
     method: 'POST',
     body: {
       ...(direction ? { direction } : {}),
       ...(count ? { count } : {}),
-      ...(typeof keywords === 'string' ? { keywords } : {}),
+      force, ...(typeof keywords === 'string' ? { keywords } : {}),
     },
   })
 }

@@ -389,7 +389,7 @@ test('事件趋势接口只读缓存，刷新直连成功来源并独立报告�
     return new Response(JSON.stringify({word_list:[{word:'采集接口测试',hot_value:99}]}))
   })
   const version = await call('GET','/gzh-desk/version')
-  assert.equal(version.body.version,'0.5.0')
+  assert.equal(version.body.version,'0.7.0')
   const read = await call('GET','/gzh-desk/topics/intelligence')
   assert.equal(read.status,200)
   assert.equal(requests,0)
@@ -398,6 +398,13 @@ test('事件趋势接口只读缓存，刷新直连成功来源并独立报告�
   assert.ok(requests>0)
   assert.ok(refresh.body.events.some(event=>event.title==='采集接口测试'))
   assert.equal(refresh.body.health.find(source=>source.id==='baidu').error,'HTTP 503')
+  const calls=requests
+  const status=await call('GET','/gzh-desk/topics/health')
+  assert.equal(status.status,200)
+  assert.deepEqual(status.body.health.find(s=>s.id==='douyin').top,['采集接口测试'])
+  assert.equal(status.body.events,undefined)
+  assert.equal(status.body.health[0].times,undefined)
+  assert.equal(requests,calls)
 })
 
 test('推荐反馈接口校验、覆盖和撤销，不改模型或热源',async()=>{

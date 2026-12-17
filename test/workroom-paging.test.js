@@ -5,7 +5,7 @@ const { WORKROOM_PAGE_SIZE, pageForActive, pageWindow } = await import('../clien
 
 const nodes = count => Array.from({ length: count }, (_, index) => ({ id: `node-${index}` }))
 
-test('启用第七个热源时七个站点同页显示，不再只剩当前站', () => {
+test('蒸馏实验室的七份作者档案同页显示', () => {
   const list = nodes(7)
   const page = pageForActive(list, 'node-6')
   const view = pageWindow(list, page)
@@ -15,7 +15,7 @@ test('启用第七个热源时七个站点同页显示，不再只剩当前站',
   assert.deepEqual(view.items.map(node => node.id), list.map(node => node.id))
 })
 
-test('超过八页容量时分页并定位当前站点所在页', () => {
+test('蒸馏实验室超过八份档案时定位当前档案所在页', () => {
   const list = nodes(10)
   assert.equal(pageForActive(list, 'node-8'), 1)
   assert.deepEqual(pageWindow(list, 1).items.map(node => node.id), ['node-8', 'node-9'])

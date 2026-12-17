@@ -1,6 +1,7 @@
 // 第一次打开工作台时的示例数据。它不是运营指标，只是把「选题 → 写作 → 风格档案 → 发布」
 // 这条路径铺开，让用户一进来就能看到每个位置长什么样。所有示例都可以一键清空。
 import { analyzeArticle, aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
+import { stageFor } from '../shared/idea-library.js'
 import { writingTopic } from '../shared/writing-topic.js'
 
 export const DEMO_DNA_ID = 'dna_demo'
@@ -333,6 +334,16 @@ export function migrateState(state) {
         const topic = writingTopic(idea)
         if (topic) article.topic = topic
       }
+    }
+  }
+  // 仅迁移唯一且时间相符的旧稿。显式解除关联后 articleId 为 null，不再次回填。
+  for (const idea of next.ideas) {
+    if (idea.articleId!==undefined || idea.status!=='used') continue
+    const matches=next.articles.filter(a=>!a.topicDetached && a.topic?.title===idea.title &&
+      (a.createdAt===idea.updatedAt || a.createdAt===idea.createdAt) && !!a.createdAt)
+    if (matches.length===1 && next.ideas.filter(i=>i.title===idea.title).length===1) {
+      idea.articleId=matches[0].id
+      idea.status=stageFor(matches[0])
     }
   }
   for (const dna of next.dnAs) {

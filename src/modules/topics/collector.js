@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pluginHome, writeFileAtomic } from '../../store.js'
 import { readRows, defaultFetchText, MAX_LIMIT } from '../../sources.js'
+import { recentSamples, rankHistory, eventSignals } from './rank-history.js'
 import { canonical, groupEvents } from './events.js'
 
 const hour = 3600000
@@ -19,18 +20,21 @@ function record(state, rows, at) {
   state.rows = rows.map(row => {
     const key = identity(row)
     const prior = previous.get(key)
-    const firstSeen = prior?.firstSeen ?? history.find(s => s.points[key])?.points[key].firstSeen ?? at
-    points[key] = { firstSeen, rank:row.rank, stars:row.stars }
+    const earlier = prior || history.find(s => s.points[key])?.points[key]
+    const firstSeen = earlier?.firstSeen ?? at
+    const debut = earlier ? !!earlier.debut : state.success != null && at-state.success <= 24*hour
+    points[key] = { firstSeen, debut, rank:row.rank, stars:row.stars }
     const growth = days => {
       if (!Number.isFinite(row.stars)) return null
       const target = at-days*24*hour
       const sample = history.findLast(s => s.at <= target && target-s.at <= 2*hour && Number.isFinite(s.points[key]?.stars))
       return sample ? row.stars-sample.points[key].stars : null
     }
-    return { ...row, firstSeen, rankChange:prior?.rank ? prior.rank-row.rank : null,
+    return { ...row, firstSeen, debut, rankChange:prior?.rank ? prior.rank-row.rank : null,
       ...(Number.isFinite(row.stars) && { day:growth(1), week:growth(7) }) }
   })
-  if (Math.floor(history.at(-1)?.at/hour) === Math.floor(at/hour)) history.pop()
+  // 额外保留当前小时的上一批，以便手动刷新后也能比较两次实测排名。
+  state.previous = Math.floor(history.at(-1)?.at/hour) === Math.floor(at/hour) ? history.pop() : null
   state.history = [...history,{ at,points }]
 }
 
@@ -116,19 +120,36 @@ export class Collector {
     await Promise.allSettled(specs.map(spec => this.collect(spec,{force:true})))
   }
 
-  async dashboard(specs, force=false) {
-    if (force) await this.sample(specs)
+  async status(specs) {
     const entries = specs.map(spec => this.entry(spec))
     await Promise.all(entries.map(entry => entry.ready))
-    const rows = []
+    const now = this.now()
     const health = specs.map((spec,index) => {
       const entry = entries[index]
       const {success,attempt,ms,error,failures=0,rows:items=[]} = entry.state
-      const stale = !!error || !items.length || this.now()-success >= ttl(spec)
-      for (const row of items) rows.push({...row,sourceId:spec.id,sourceName:spec.name,stale})
+      const stale = !!error || !items.length || now-success >= ttl(spec)
       return { id:spec.id,name:spec.name,success,attempt,ms,error,failures,stale,
-        count:items.length,ttlMinutes:ttl(spec)/60000,warning:entry.warning,refreshing:!!entry.pending }
+        count:items.length,ttlMinutes:ttl(spec)/60000,warning:entry.warning,refreshing:!!entry.pending,
+        top:items.slice(0,3).map(item=>item.title) }
     })
-    return {health,events:groupEvents(rows)}
+    return {health,entries,now}
+  }
+
+  async dashboard(specs, force=false) {
+    if (force) await this.sample(specs)
+    const {health,entries,now} = await this.status(specs)
+    const rows = []
+    for (const [index,source] of health.entries()) {
+      const state = entries[index].state
+      const samples = recentSamples(state,now)
+      // 时间轴在同一来源内共享，避免每条记录重复发送时间戳。
+      source.times = samples.map(s=>s.at)
+      for (const row of state.rows ?? []) {
+        const history = rankHistory(samples,identity(row),row,now,!!source.error)
+        rows.push({...row,...history,sourceId:source.id,sourceName:source.name,stale:source.stale})
+      }
+    }
+    const events = groupEvents(rows).map(event=>eventSignals(event,now))
+    return specs.length ? {health,events,asOf:now} : {health,events}
   }
 }

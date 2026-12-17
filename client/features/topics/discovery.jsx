@@ -90,7 +90,7 @@ export function ReadyStage({ feedback, beginLabel, result, direction, taken, bus
           <span>{direction.label} · {meta}</span>
         </div>
         <div className="gz-brief-actions">
-          <button type="button" className="gz-btn is-small" onClick={onScan}><Icon name="refresh" size={14} />重扫</button>
+          <button type="button" className="gz-btn is-small" onClick={onScan}><Icon name="refresh" size={14} />重新生成</button>
           {left && onTakeAll ? <button type="button" className="gz-btn is-small" onClick={onTakeAll}>收录新题 · {left}</button> : null}
         </div>
       </div>
