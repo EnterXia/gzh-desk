@@ -1,14 +1,16 @@
 // 风格蒸馏的后台 job。一次蒸馏按阶段落盘，任何一阶段失败都保留前面已完成的部分；
 // 模型不可用时退回本地统计层，不把用户卡在「全部失败」。
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { newId } from './ops.js'
 import { corpusRoot, exportsRoot, ensureDir, stamp, writeFileAtomic } from './store.js'
-import { analyzeArticle, aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
+import { aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
 import { distillStage, DNA_STAGES, summarizeProfile } from './dna-ai.js'
 import { localFallback } from './dna-ai.js'
 import { readCorpus, verifyQuotes } from './dna-read.js'
 import { inspectCorpusImages } from './dna-images.js'
+
+import { sourceTitle, htmlToText, htmlForSource, loadCorpus, applyProfiles } from './modules/dna/corpus.js'
 
 const STAGE_LABEL = { ...Object.fromEntries(DNA_STAGES.map(row => [row.key, row.label])), image: '配图抽样' }
 
@@ -34,36 +36,6 @@ function today() {
   return new Date().toISOString().slice(0, 10)
 }
 
-function sourceTitle(input, index) {
-  const raw = String(input?.title || input?.name || `语料 ${index + 1}`).replace(/\.[a-z0-9]+$/i, '')
-  return raw.trim().slice(0, 120) || `语料 ${index + 1}`
-}
-
-function htmlToText(html) {
-  return String(html ?? '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|h[1-6]|li|blockquote|section)>/gi, '\n\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-async function htmlForSource(dnaId, sourceId) {
-  try {
-    return await readFile(join(corpusRoot(dnaId), `${sourceId}.html`), 'utf8')
-  } catch {
-    return ''
-  }
-}
-
 export class DnaRunner {
   constructor({ store, ctx }) {
     this.store = store
@@ -72,54 +44,12 @@ export class DnaRunner {
     this.activeId = null
   }
 
-  async loadCorpus(dna) {
-    const analyses = []
-    const texts = {}
-    for (const source of dna.sources ?? []) {
-      let text = String(source.text ?? '')
-      if (!text) {
-        try {
-          text = await readFile(join(corpusRoot(dna.id), `${source.id}.md`), 'utf8')
-        } catch {}
-      }
-      if (!text.trim()) continue
-      texts[source.id] = text
-      const html = await htmlForSource(dna.id, source.id)
-      const analysis = analyzeArticle({ title: source.title || source.name, text, html, date: source.date })
-      analysis.id = source.id
-      source.type = analysis.type
-      source.words = analysis.words
-      source.images = analysis.images
-      source.chars = analysis.chars
-      analyses.push(analysis)
-    }
-    return { analyses, texts }
-  }
+  loadCorpus(dna) { return loadCorpus(dna) }
+  applyProfiles(dna) { return applyProfiles(dna) }
 
   /** 早先的调用点只关心单篇统计，保留这个名字。 */
   async loadAll(dna) {
     return (await this.loadCorpus(dna)).analyses
-  }
-
-  /** 把读稿档案里的元数据写回语料行（相当于 _meta/），并丢掉已删除语料的档案。 */
-  applyProfiles(dna) {
-    const ids = new Set((dna.sources ?? []).map(row => row.id))
-    const profiles = {}
-    for (const [id, profile] of Object.entries(dna.profiles ?? {})) {
-      if (ids.has(id) && profile) profiles[id] = profile
-    }
-    dna.profiles = profiles
-    for (const source of dna.sources ?? []) {
-      const profile = profiles[source.id]
-      if (!profile) continue
-      source.articleType = profile.articleType || source.articleType || source.type
-      source.hookType = profile.hookType || source.hookType || ''
-      source.structurePattern = profile.structurePattern || source.structurePattern || ''
-      source.topicTags = profile.topicTags?.length ? profile.topicTags : (source.topicTags ?? [])
-      source.sourceTypes = profile.sourceTypes?.length ? profile.sourceTypes : (source.sourceTypes ?? [])
-      source.endingType = profile.endingType || source.endingType || ''
-    }
-    return profiles
   }
 
   /** Recompute numbers and, if the profile is still local-only, its layer documents. */

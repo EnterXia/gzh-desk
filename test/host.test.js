@@ -127,8 +127,8 @@ test('GET topics/sources 给出内置源清单和当前开关，页面照它画�
   assert.equal(response.body.presets.find(row => row.id === 'weibo'), undefined)
   assert.equal(response.body.presets.find(row => row.id === 'zhihu'), undefined)
   assert.equal(response.body.presets.find(row => row.id === 'bilibili'), undefined)
-  assert.equal(response.body.presets.length, 20)
-  assert.equal(response.body.presets.find(r=>r.id==='openai').transport,'search')
+  assert.equal(response.body.presets.length, 18)
+  assert.equal(response.body.presets.find(r=>r.id==='openai').transport,'rss')
   assert.equal(response.body.presets.find(row => row.id === 'juejin').enabled, false, '掘金偏开发者，默认关')
   assert.ok(response.body.presets.every(row => row.name && row.note !== undefined))
   assert.deepEqual(response.body.custom, [])
@@ -319,4 +319,64 @@ test('POST dna/domain 通过已注册的宿主路由归纳并保存领域', asyn
   assert.equal(result.body.domain,'AI 科技')
   const saved = await call('GET','/gzh-desk/state')
   assert.equal(saved.body.state.dnAs.find(row=>row.id===id).domain,'AI 科技')
+})
+
+test('后台写作从宿主路由提交到落盘，重新查询得到交稿记录，可以整笔撤销', async t => {
+  const { blankDraft } = await import('../shared/blank-draft.js')
+  const { articleDna, writingRevision } = await import('../shared/writing-style.js')
+  const pending = blankDraft({})
+  const { state } = (await call('GET', '/gzh-desk/state')).body
+  const revision = writingRevision(pending, articleDna(state, pending))
+  const review = JSON.stringify({ summary: '通过', edits: [], blockers: [] })
+  const replies = [
+    JSON.stringify({ brief: '直接写作', reason: '资料充足', research: false, query: '' }),
+    JSON.stringify({ direction: '方向', thesis: '观点', titles: ['题目'], digest: '摘要', structure: [{ heading: '第一节', points: [] }] }),
+    '这是一份由后台完成的稿件。', review,
+    JSON.stringify({ titles: ['后台标题'], options: ['后台摘要'], titleIndex: 0, digestIndex: 0 }),
+    review, review,
+  ]
+  const get = ctx.get.bind(ctx)
+  t.mock.method(ctx, 'get', name => {
+    if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'test', model: 'test' }) }
+    if (name === 'llm') return { prepareCall: async () => ({ config: {}, stream: async function* () {
+      yield { type: 'text-delta', text: replies.shift() }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }) }
+    return get(name)
+  })
+  const start = await call('POST', '/gzh-desk/writing/start', {
+    id: pending.id, pending,
+    base: { schema: 1, leader: true, direction: '测试', steps: {}, approved: [], revision, mode: 'standard' },
+  })
+  assert.equal(start.status, 202, start.body.error)
+  let result = start.body
+  for (let i = 0; result.active && i < 100; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    result = (await call('GET', '/gzh-desk/writing/status?id=' + pending.id)).body
+  }
+  assert.equal(result.active, false)
+  assert.equal(result.session.phase, 'done', result.session.error)
+  assert.ok(result.session.steps.fact.ended)
+  const saved = (await call('GET', '/gzh-desk/state')).body.state.articles.find(row => row.id === pending.id)
+  assert.equal(saved.title, '后台标题')
+  assert.equal(saved.body, '这是一份由后台完成的稿件。')
+  const undone = await call('POST', '/gzh-desk/undo', {})
+  assert.equal(undone.body.state.articles.some(row => row.id === pending.id), false)
+})
+
+test('专业源试抓直连官方订阅，不读取模型凭证或调用宿主搜索', async t => {
+  const get = ctx.get.bind(ctx)
+  let webCalls = 0
+  t.mock.method(ctx, 'get', name => {
+    if (name === 'web') { webCalls++; throw Error('不允许联网搜索') }
+    return get(name)
+  })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://openai.com/news/rss.xml')
+    assert.equal(new Headers(options.headers).has('authorization'), false)
+    return new Response('<rss><item><title>发布说明</title><link>https://openai.com/news/example</link></item></rss>')
+  })
+  const result = await call('POST', '/gzh-desk/topics/sources/probe', { id: 'openai' })
+  assert.equal(result.body.samples[0].title, '发布说明')
+  assert.equal(webCalls, 0)
 })

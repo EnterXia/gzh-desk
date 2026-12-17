@@ -1,20 +1,9 @@
 import { callModel, extractJson } from './ai.js'
-import { publicationDate } from '../shared/publication.js'
+import { professionalSources } from './professional-sources.js'
+export { parseFeed } from './modules/topics/direct.js'
 
-export const intelligenceSites = [
-  ['OpenAI','openai.com'],['Anthropic','anthropic.com'],['Google AI','blog.google'],
-  ['DeepSeek','api-docs.deepseek.com'],['GitHub','github.com'],['Hugging Face','huggingface.co'],
-  ['Hacker News','news.ycombinator.com'],['Product Hunt','producthunt.com'],
-  ['机器之心','jiqizhixin.com'],['量子位','qbitai.com'],['36氪','36kr.com'],['V2EX','v2ex.com'],['掘金','juejin.cn'],
-]
-const decode = value=>String(value??'').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1').replace(/<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/\s+/g,' ').trim()
-export function parseFeed(xml) {
-  return [...String(xml).matchAll(/<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi)].slice(0,30).map(([, ,body])=>{
-    const get = tag=>decode(new RegExp('<'+tag+'[^>]*>([\\s\\S]*?)<\\/'+tag+'>','i').exec(body)?.[1])
-    const url=get('link') || /<link\b[^>]*href=["']([^"']+)/i.exec(body)?.[1] || ''
-    return {title:get('title'),url,publishedAt:publicationDate(get('pubDate') || get('published')),snippet:get('description').slice(0,500)}
-  }).filter(row=>row.title && /^https?:\/\//.test(row.url))
-}
+export const intelligenceSites = [...professionalSources.map(row => [row.name, row.domain]), ['掘金', 'juejin.cn']]
+
 export async function intelligenceCall(ctx,role,system,user,signal) {
   const result=await callModel(ctx,{role:'topics',system,user:JSON.stringify(user),signal,maxTokens:3200,json:true})
   const data=result.json ?? extractJson(result.text)

@@ -38,11 +38,13 @@
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "prepare": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.js",
     "prepack": "npm run build"
   },
   "devDependencies": {
-    "esbuild": "^0.25.10"
+    "esbuild": "^0.25.10",
+    "typescript": "5.7.3"
   },
   "files": [
     "src",

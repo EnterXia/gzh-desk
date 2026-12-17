@@ -7,3 +7,7 @@ export function articleDna(state, article) {
 export function hasStyle(dna) {
   return Object.values(dna?.layers ?? {}).some(layer => layer?.markdown?.trim())
 }
+
+export function writingRevision(article, dna) {
+  return JSON.stringify([article.updatedAt, dna?.id, dna?.updatedAt])
+}

@@ -3,6 +3,7 @@
 import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { changesBetween, applyChanges } from './history.js'
 import { buildSeed, migrateState } from './seed.js'
 
 export const UNDO_LIMIT = 30
@@ -62,8 +63,7 @@ export class Store {
       text = await readFile(this.file, 'utf8')
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
-      this.value = buildSeed()
-      await this.save()
+      await this.save(buildSeed())
       return
     }
     let parsed
@@ -102,76 +102,64 @@ export class Store {
       try {
         const parsed = JSON.parse(await readFile(this.file, 'utf8'))
         this.value = migrateState(parsed)
+        this.undoStack.length = this.redoStack.length = 0
         this.mtime = info.mtimeMs
       } catch {}
     }
   }
 
-  async save() {
-    await writeFileAtomic(this.file, JSON.stringify(this.value))
+  async save(next = this.value) {
+    await writeFileAtomic(this.file, JSON.stringify(next))
+    this.value = next
     try {
       const info = await stat(this.file)
       this.mtime = info.mtimeMs
     } catch {}
   }
 
-  /**
-   * mutate(label, fn): fn receives a deep clone of the state and may mutate it
-   * freely. It can return a receipt (e.g. the created article). If it throws,
-   * nothing is written. Undo is shallow in time but complete in content: one
-   * entry per user action.
-   */
-  async mutate(label, fn, options = {}) {
+  enqueue(action) {
     const task = this.chain.then(async () => {
       await this.refresh()
-      const before = JSON.stringify(this.value)
+      return action()
+    })
+    this.chain = task.catch(() => {})
+    return task
+  }
+
+  mutate(label, fn, options = {}) {
+    return this.enqueue(async () => {
       const working = structuredClone(this.value)
       const receipt = await fn(working)
       working.version = 1
       working.updatedAt = stamp()
-      if (options.touch !== false) {
-        // no-op: kept for readability at call sites
-      }
-      this.value = working
-      await this.save()
-      if (options.undoable !== false) {
-        this.undoStack.push({ label, before, after: JSON.stringify(working) })
+      const changes = options.undoable === false ? null : changesBetween(this.value, working)
+      await this.save(working)
+      if (changes) {
+        this.undoStack.push({ label, changes })
         if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift()
         this.redoStack.length = 0
       }
       return receipt ?? null
     })
-    this.chain = task.catch(() => {})
-    return task
   }
 
-  /** Local history, not collaborative undo: it only spans this plugin session. */
-  async undo() {
-    const task = this.chain.then(async () => {
-      await this.refresh()
-      const entry = this.undoStack.pop()
-      if (!entry) return null
-      this.value = migrateState(JSON.parse(entry.before))
-      await this.save()
-      this.redoStack.push(entry)
-      return { undone: entry.label, value: this.value, history: this.history() }
-    })
-    this.chain = task.catch(() => {})
-    return task
+  undo() {
+    return this.restore(this.undoStack, this.redoStack, 'before', 'undone')
   }
 
-  async redo() {
-    const task = this.chain.then(async () => {
-      await this.refresh()
-      const entry = this.redoStack.pop()
+  redo() {
+    return this.restore(this.redoStack, this.undoStack, 'after', 'redone')
+  }
+
+  restore(source, destination, side, resultKey) {
+    return this.enqueue(async () => {
+      const entry = source.at(-1)
       if (!entry) return null
-      this.value = migrateState(JSON.parse(entry.after))
-      await this.save()
-      this.undoStack.push(entry)
-      return { redone: entry.label, value: this.value, history: this.history() }
+      await this.save(applyChanges(this.value, entry.changes, side))
+      source.pop()
+      destination.push(entry)
+      return { [resultKey]: entry.label, value: this.value, history: this.history() }
     })
-    this.chain = task.catch(() => {})
-    return task
   }
 
   history() {

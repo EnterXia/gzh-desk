@@ -1,5 +1,5 @@
 import { professionalSources } from './professional-sources.js'
-import { searchSource } from './source-search.js'
+import { directRows } from './modules/topics/direct.js'
 import { publicationDate } from '../shared/publication.js'
 
 // 热点源：从「今天榜上有什么」这一步开始就可插拔。
@@ -469,10 +469,6 @@ export function prioritize(items, terms) {
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
 
 /** 默认抓取器：带浏览器 UA（不少榜直接挡爬虫 UA），超时自己兜。 */
-export function sourceFetcher(ctx,fetchText=defaultFetchText) {
-  return (spec,signal,timeoutMs)=>spec.transport==='search' ? searchSource(ctx,spec,signal) : fetchText(spec,signal,timeoutMs)
-}
-
 export async function defaultFetchText(spec, signal, timeoutMs = 8000) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('抓取超时')), timeoutMs)
@@ -486,7 +482,7 @@ export async function defaultFetchText(spec, signal, timeoutMs = 8000) {
       signal: controller.signal,
       redirect: 'follow',
       headers: {
-        accept: spec.format === 'html' ? 'text/html,application/xhtml+xml' : 'application/json,text/plain,*/*',
+        accept: ['rss', 'atom'].includes(spec.transport) ? 'application/rss+xml,application/atom+xml,application/xml,text/xml,*/*' : spec.format === 'html' ? 'text/html,application/xhtml+xml' : 'application/json,text/plain,*/*',
         'accept-language': 'zh-CN,zh;q=0.9',
         'user-agent': UA,
       },
@@ -550,8 +546,7 @@ export async function fetchHotlist({
   const settled = await Promise.all(active.map(async spec => {
     const startedAt = Date.now()
     try {
-      const body = await fetchText(spec, signal, timeoutMs)
-      const rows = parseHotItems(body, spec)
+      const rows = await readRows(spec, fetchText, signal, timeoutMs)
       return {
         spec,
         rows: rows.map(row => ({ ...row, sourceId: spec.id, sourceName: spec.name })),
@@ -584,15 +579,33 @@ export async function fetchHotlist({
   }
 }
 
+async function readRows(spec, fetchText, signal, timeoutMs, query = '') {
+  if (spec.transport) {
+    try {
+      return await directRows(spec, fetchText, signal, timeoutMs, query)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      const code = error.cause?.code
+      const reason = code === 'ECONNRESET' ? '原站连接被重置'
+        : code === 'UND_ERR_CONNECT_TIMEOUT' ? '连接原站超时'
+        : code === 'ENOTFOUND' ? '原站域名解析失败' : error.message
+      throw new Error(spec.name + ' 直连失败：' + reason, { cause: error })
+    }
+  }
+  return parseHotItems(await fetchText(spec, signal, timeoutMs), spec)
+}
+
 /** 单榜按来源顺序展示，独立于模型的方向排序、去重和输入条数设置。 */
-export async function readBoard(settings, id, fetchText = defaultFetchText) {
+export async function readBoard(settings, id, fetchText = defaultFetchText, query = '') {
   const spec = resolveSources(settings).find(row => row.id === id)
   if (!spec) return null
-  const rows = parseHotItems(await fetchText(spec), spec)
+  const keyword = query.trim().slice(0, 100)
+  const rows = await readRows(spec, fetchText, undefined, undefined, keyword)
   return {
     items: rows.slice(0, MAX_LIMIT),
     total: rows.length,
     fetchedAt: new Date().toISOString(),
-    ...(spec.transport==='search' && {notice:'本站搜索结果，按搜索服务顺序展示，不代表原站热度排名。'}),
+    ...(spec.transport && { notice: keyword && spec.searchable
+      ? spec.name + ' 原站 API 搜索结果' : spec.note + ' · 直接读取原站，按来源顺序展示' }),
   }
 }

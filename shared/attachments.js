@@ -1,7 +1,7 @@
-const roles = new Set(['chief','outline','draft','revise','review','voice','fact','decision','research'])
+import { roleCatalog } from './editorial/roles.js'
 export const REWRITE_DIRECTION = '按当前写作风格改写附件文章，保留原文章节结构、事实、数字和配图。'
 export function writingAttachments(task, rows) {
-  if (!roles.has(task) || !rows?.length) return {}
+  if (!roleCatalog[task]?.attachments || !rows?.length) return {}
   return { attachments: rows }
 }
 

@@ -1,8 +1,10 @@
+import { finalSteps } from '../shared/editorial/roles.js'
+
 const workflows = [
   ['study', '研究员', ['web', 'research']],
   ['writing', '写手', ['outline', 'draft', 'revise']],
   ['editing', '风格编辑', ['review', 'voice', 'code']],
-  ['publishing', '定稿编辑', ['finalize', 'gate', 'reader']],
+  ['publishing', '定稿编辑', finalSteps],
   ['advisor', '事实顾问', ['fact']],
 ]
 

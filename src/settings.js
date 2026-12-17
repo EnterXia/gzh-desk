@@ -28,7 +28,7 @@ export const DISCOVERY_DEFAULTS = {
   count: 6,
   /** 热点方向：综合 / AI / 生活 / 养生…… 决定检索词，也决定选题页默认停在哪个标签。 */
   direction: DEFAULT_DIRECTION,
-  /** 允许调用宿主提供的联网检索；关掉就只靠模型已有知识。 */
+  /** 允许调用宿主提供的联网检索；关闭后仍读取已启用的直连源。 */
   useWeb: true,
   /** 自定义方向（direction = custom）用的关注词，逗号或换行分隔。 */
   keywords: '',

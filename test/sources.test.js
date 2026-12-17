@@ -29,7 +29,7 @@ test('内置源：id 唯一、都有 url 和读取规则', () => {
     assert.match(row.url, /^https:\/\//, `${row.id} 必须走 https`)
     assert.ok(row.name && row.name.length <= 24)
     assert.ok(['json', 'html'].includes(row.format))
-    assert.ok(row.path || row.pattern, `${row.id} 要能读出条目`)
+    assert.ok(row.path || row.pattern || ['api', 'rss', 'atom', 'html'].includes(row.transport), `${row.id} 要能读出条目`)
   }
   // 默认开启的必须是现在真能抓到的榜，别让用户第一次扫就看到一排失败
   assert.equal(SOURCE_PRESETS[0].id, 'baidu')
@@ -246,9 +246,9 @@ test('fetchHotlist 带上 limit 和方向词：先截断再排先后', async () 
 })
 
 test('内置榜里不留要登录的源：微博 403、知乎 401、B 站风控，全部拿掉', () => {
-  assert.deepEqual(SOURCE_PRESETS.filter(r=>r.transport!=='search').map(r=>r.id), ['baidu', 'toutiao', 'douyin', 'ithome', 'sspai', 'douban', 'juejin'])
-  assert.equal(SOURCE_PRESETS.filter(r=>r.transport==='search').length,13)
-  for (const dead of ['weibo', 'zhihu', 'bilibili']) {
+  assert.deepEqual(SOURCE_PRESETS.filter(r=>!r.transport).map(r=>r.id), ['baidu', 'toutiao', 'douyin', 'ithome', 'sspai', 'douban', 'juejin'])
+  assert.equal(SOURCE_PRESETS.filter(r=>r.transport).length,11)
+  for (const dead of ['weibo', 'zhihu', 'bilibili', 'jiqizhixin', 'weibosearch']) {
     assert.ok(!PRESET_IDS.includes(dead), `${dead} 不该再出现在内置榜里`)
   }
   // 每个留下的源都得有名字、说明、地址和格式，别留半成品

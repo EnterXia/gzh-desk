@@ -176,13 +176,13 @@ export function SourcePicker({ value, onChange, busy = false }) {
         </div>
         <span className="gz-src-count">{presets.filter(row => row.enabled).length} / {presets.length}</span>
       </div>
-      <PresetGrid presets={presets.filter(r=>r.transport!=='search')} onToggle={toggle} busy={busy} />
+      <PresetGrid presets={presets.filter(r=>!r.transport)} onToggle={toggle} busy={busy} />
       <div className="gz-src-section-head">
         <h3>专业与行业信息源</h3>
-        <button type="button" className="gz-linkbtn" disabled={busy} onClick={()=>onChange({...sources,enabled:{...sources.enabled,...Object.fromEntries(presets.filter(r=>r.transport==='search').map(r=>[r.id,true]))}})}>启用专业源</button>
+        <button type="button" className="gz-linkbtn" disabled={busy} onClick={()=>onChange({...sources,enabled:{...sources.enabled,...Object.fromEntries(presets.filter(r=>r.transport).map(r=>[r.id,true]))}})}>启用专业源</button>
       </div>
-      <p className="gz-muted">使用宿主搜索检索指定站点，结果可试读。开关同时控制榜单浏览和智能推荐取材。</p>
-      <PresetGrid presets={presets.filter(r=>r.transport==='search')} onToggle={toggle} busy={busy} />
+      <p className="gz-muted">直连原站 API、订阅或公开页面，无需模型搜索密钥。开关同时控制榜单浏览和智能推荐取材。</p>
+      <PresetGrid presets={presets.filter(r=>r.transport)} onToggle={toggle} busy={busy} />
       <div className="gz-src-row">
         {presets.filter(row => row.enabled).map(row => (
           <div key={row.id} className="gz-src-line">

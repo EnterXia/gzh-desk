@@ -16,11 +16,15 @@ export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoad
   const update = React.useCallback((key, patch) => {
     setBoards(current => new Map(current).set(key, patch.items ? patch : { ...current.get(key), ...patch }))
   }, [])
-  const refresh = React.useCallback(() => {
-    update(id, { loading: true, error: '' })
-    loadBoard(id).then(data => update(id, { ...data, page: 1, loading: false }))
+  const refresh = React.useCallback((query = '') => {
+    if (!active?.searchable && board?.fetchedAt && query !== board.query) {
+      update(id, { query, page: 1 })
+      return
+    }
+    update(id, { loading: true, error: '', query, ...(query !== board?.query && { items: [] }) })
+    loadBoard(id, active?.searchable ? query : '').then(data => update(id, { ...data, query, page: 1, loading: false }))
       .catch(error => update(id, { error: error.message, loading: false }))
-  }, [id, update])
+  }, [id, update, board, active?.searchable])
 
   React.useEffect(() => {
     if (id && !board) refresh()
@@ -32,7 +36,10 @@ export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoad
 
   if (!active) return <div className="gz-radar gz-board-note">还没有启用的榜单，点「管理热源」选择要看的平台。</div>
 
-  const { items = [], page = 1, loading, error, fetchedAt, total } = board ?? {}
+  const { items: rows = [], page = 1, loading, error, fetchedAt, total } = board ?? {}
+  const items = board?.query && !active.searchable
+    ? rows.filter(row => [row.title, row.snippet].join(' ').toLowerCase().includes(board.query.toLowerCase()))
+    : rows
   const pages = Math.ceil(items.length / PAGE_SIZE)
   const start = (page - 1) * PAGE_SIZE
   const save = async row => {
@@ -58,16 +65,28 @@ export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoad
         <div className="gz-brief-meta" role="status">
           <b>{active.name}</b>
           <span>{!board || loading ? '正在读取…' : board.preview ? '仅显示试抓样本' : fetchedAt
-            ? `${total > items.length ? '前' : '共'} ${items.length} 条 · ${new Date(fetchedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新`
+            ? `${!board.query && total > items.length ? '前' : '共'} ${items.length} 条 · ${new Date(fetchedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新`
             : ''}</span>
         </div>
-        <button type="button" className="gz-btn is-small" disabled={!board || loading} onClick={refresh}>
+        <button type="button" className="gz-btn is-small" disabled={!board || loading} onClick={() => refresh(board?.query)}>
           <Icon name="refresh" size={13} />{error ? '重试' : '刷新'}
         </button>
       </div>
+      <form key={id} className="gz-dirs-kw" onSubmit={event => {
+        event.preventDefault()
+        if (!loading) refresh(event.currentTarget.elements.keyword.value.trim())
+      }}>
+        <label><Icon name="search" size={14} />
+          <input name="keyword" type="search" maxLength={100} defaultValue={board?.query || ''}
+            placeholder={active.searchable ? '输入关键词搜索 ' + active.name : '筛选本榜的标题和摘要'} aria-label="榜单关键词" />
+        </label>
+        <button className="gz-btn is-small" disabled={loading}>{active.searchable ? '原站搜索' : '筛选本榜'}</button>
+        {board?.query && <button className="gz-linkbtn" type="button" disabled={loading}
+          onClick={event => { event.currentTarget.form.elements.keyword.value = ''; refresh('') }}>清除</button>}
+      </form>
       {board?.notice && <p className="gz-board-note">{board.notice}</p>}
       {error && <p className="gz-board-note" role="alert">{error}{items.length ? '，当前显示上次的结果。' : ''}</p>}
-      {board && !loading && !error && !items.length && <p className="gz-board-note">暂时没有可读的条目，换个榜单或稍后刷新。</p>}
+      {board && !loading && !error && !items.length && <p className="gz-board-note">{board?.query ? '没有匹配的条目，试试其他关键词。' : '暂时没有可读的条目，换个榜单或稍后刷新。'}</p>}
       {items.slice(start, start + PAGE_SIZE).map((row, index) => {
         const saved = ideas.some(idea => idea.title === row.title)
         return (

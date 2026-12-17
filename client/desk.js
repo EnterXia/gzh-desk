@@ -15,6 +15,7 @@ const initial = {
   activeArticleId: null,
   pendingArticle: null,
   officeLocked: false,
+  writingJobs: {},
   officeVisit: 0,
   selectedDnaId: null,
   model: null,
@@ -68,6 +69,10 @@ export function toast(text, kind = 'info') {
   setTimeout(() => setDesk(s => ({ toasts: s.toasts.filter(row => row.id !== id) })), 4200)
 }
 
+/**
+ * @param {string} path
+ * @param {{method?: string, body?: unknown, raw?: BodyInit, headers?: Record<string,string>, signal?: AbortSignal}} [options]
+ */
 export async function request(path, { method = 'GET', body, raw, headers, signal } = {}) {
   const init = { method, signal, headers: { ...(headers ?? {}) }, credentials: 'same-origin' }
   if (raw !== undefined) init.body = raw
@@ -121,6 +126,7 @@ export async function loadDesk() {
         exportDir: data.exportDir ?? '',
       }
     })
+    return data.writingJobs
   } catch (error) {
     setDesk({ loading: false, error: error.message })
   }
@@ -203,12 +209,12 @@ export async function runDiscovery({ direction, count, keywords } = {}) {
   })
 }
 
-export async function loadBoard(id) {
+export async function loadBoard(id, query = '') {
   try {
-    return await request(`topics/board?id=${encodeURIComponent(id)}`)
+    return await request(`topics/board?id=${encodeURIComponent(id)}&q=${encodeURIComponent(query)}`)
   } catch (error) {
     // 桌面端可能只刷新了前端。旧试抓接口会按方向重排样本，不能标为原榜排名。
-    if (error.status !== 404 || error.message !== '接口不存在') throw error
+    if (query || error.status !== 404 || error.message !== '接口不存在') throw error
     const notice = '当前后台尚未加载分榜接口。请完全退出并重新打开 DeepSeek Harness，恢复完整榜单和分页。'
     const probe = await probeTopicSource({ id }).catch(() => null)
     if (!probe?.samples?.length) throw new Error(notice)
@@ -277,8 +283,8 @@ export async function deleteArticle(id) {
   if (snapshot.activeArticleId === id) setDesk({ activeArticleId:null })
 }
 
-export async function patchArticle(id, patch, label = '保存文章') {
-  return saveArticleOps([{ type: 'article.update', id, patch }], { label })
+export async function patchArticle(id, patch, label = '保存文章', expectedUpdatedAt) {
+  return saveArticleOps([{ type: 'article.update', id, patch, expectedUpdatedAt }], { label })
 }
 
 export async function uploadImage(file) {

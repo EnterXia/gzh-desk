@@ -1,3 +1,4 @@
+import { roleCatalog } from '../shared/editorial/roles.js'
 import { TopicPicker } from './topic-picker.jsx'
 import { Attachments } from './attachments.jsx'
 import { REWRITE_DIRECTION } from '../shared/attachments.js'
@@ -47,15 +48,6 @@ function TraceError({ message, full }) {
   )
 }
 
-const independent = {
-  research:'只按原题和材料查找证据、反例和资料缺口。',
-  web:'按公开关键词检索资料。',
-  fact:'依据原稿和证据核对事实。',
-  code:'独立核对代码与正文结论。',
-  gate:'本地检查标题、摘要和正文格式。',
-  reader:'只看标题和正文，模拟普通读者。',
-}
-
 function StyleEvidence({step,task,live}) {
   const trace = step.styleTrace
   if (!trace) {
@@ -64,7 +56,7 @@ function StyleEvidence({step,task,live}) {
   }
   if (trace.kind==='independent') return <aside className="gz-style-proof">
     <strong>独立执行 · 未传入 DNA</strong>
-    <p>{independent[task]}</p>
+    <p>{roleCatalog[task]?.independent}</p>
   </aside>
   if (trace.kind==='missing') return <aside className="gz-style-proof">
     <strong>未传入 DNA</strong><p>本次没有可用的风格内容，按通用要求执行。</p>

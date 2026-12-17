@@ -1,3 +1,5 @@
+import { finalSteps } from '../shared/editorial/roles.js'
+
 export function searchState(response) {
   if (response?.sources?.length) return 'done'
   const warning = response?.warning
@@ -11,7 +13,7 @@ export function writingFlow(session) {
   const { steps, round = 0, phase, mode, keepRound } = session
   const plan = steps.chief?.response
   const quick = mode === 'quick' && !session.planFirst
-  const finish = ['finalize','gate','reader']
+  const finish = finalSteps
   const lanes = []
   for (let n = 0; n <= round; n++) {
     const rows = {}

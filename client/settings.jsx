@@ -377,7 +377,7 @@ export function SettingsPage() {
             <div className="gz-toggle-list">
               <label className="gz-toggle">
                 <input type="checkbox" checked={Boolean(discovery.useWeb)} onChange={event => setDiscovery(row => ({ ...row, useWeb: event.target.checked }))} />
-                <span><b>使用联网检索</b><small>关掉后只用模型已有知识提选题，可能和最近发生的事脱节。</small></span>
+                <span><b>补充联网检索</b><small>通过宿主搜索服务补充材料，可能需要单独授权。关闭后仍会直连已启用的信息源。</small></span>
               </label>
               <label className="gz-toggle">
                 <input type="checkbox" checked={Boolean(discovery.auto)} onChange={event => setDiscovery(row => ({ ...row, auto: event.target.checked }))} />

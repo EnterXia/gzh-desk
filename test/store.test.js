@@ -122,4 +122,91 @@ test('只改方向时不会把热点源配置抹掉', () => {
   assert.equal(after.sources.enabled.baidu, false, '没提到的字段沿用旧配置')
 })
 
+
+test('初始化、编辑、撤销和重做写盘失败时保留原状态与历史，允许重试', async () => {
+  const store = new Store(join(home, 'retry.json'))
+  const fail = async action => {
+    const value = structuredClone(store.value)
+    const history = store.history()
+    const save = store.save
+    store.save = async () => { throw new Error('磁盘已满') }
+    try {
+      await assert.rejects(action, /磁盘已满/)
+    } finally {
+      store.save = save
+    }
+    assert.deepEqual(store.value, value)
+    assert.deepEqual(store.history(), history)
+    if (value) {
+      const disk = new Store(store.file)
+      await disk.load()
+      assert.deepEqual(disk.value, JSON.parse(JSON.stringify(value)))
+    }
+  }
+  await fail(() => store.load())
+  await store.load()
+  const edit = () => store.mutate('改名', state => { state.profile.name = '新名称' })
+  await fail(edit)
+  await edit()
+  await fail(() => store.undo())
+  await store.undo()
+  await fail(edit)
+  await fail(() => store.redo())
+  await store.redo()
+  assert.equal(store.value.profile.name, '新名称')
+})
+
+test('历史仅记录变更，支持插入、字段删除、后台更新和 30 步上限', async () => {
+  const store = new Store(join(home, 'history.json'))
+  await store.mutate('导入', state => {
+    state.articles = [{ id: 'old', body: '长文'.repeat(100000), title: '原题' }]
+  }, { undoable: false })
+  await store.mutate('插入', state => { state.articles.unshift({ id: 'new' }) })
+  await store.mutate('编辑', state => {
+    delete state.articles[1].title
+    state.articles[1].extra = null
+  })
+  assert.ok(JSON.stringify(store.undoStack).length < 2000)
+  await store.mutate('后台', state => { state.profile.name = '保留' }, { undoable: false })
+  await store.undo()
+  assert.equal(store.value.articles[1].title, '原题')
+  assert.ok(!('extra' in store.value.articles[1]))
+  await store.undo()
+  assert.equal(store.value.articles[0].id, 'old')
+  await store.redo()
+  await store.redo()
+  assert.equal(store.value.profile.name, '保留')
+  assert.equal(store.value.articles[1].extra, null)
+  assert.ok(!('title' in store.value.articles[1]))
+  for (let i = 0; i < 32; i++) {
+    await store.mutate(String(i), state => { state.profile.name = String(i) })
+  }
+  assert.equal(store.history().undo.length, 30)
+  assert.equal(store.history().undo[0], '2')
+  await store.undo()
+  await store.mutate('替换', state => { state.profile.name = '替换' })
+  assert.deepEqual(store.history().redo, [])
+})
+
+test('长正文局部修改只记录差异，后台插入新稿后仍能撤销和重做原稿', async () => {
+  const store = new Store(join(home, 'body.json'))
+  const prefix = '开头'.repeat(50000)
+  const suffix = '结尾'.repeat(50000)
+  const original = prefix + '旧段落' + suffix
+  const edited = prefix + '新段落和更多文字' + suffix
+  await store.mutate('导入', state => {
+    state.articles = [{ id: 'a', body: original }]
+  }, { undoable: false })
+  await store.mutate('改稿', state => { state.articles[0].body = edited })
+  assert.ok(JSON.stringify(store.undoStack).length < 1000)
+  await store.mutate('后台建稿', state => {
+    state.articles.unshift({ id: 'b', body: '另一篇' })
+  }, { undoable: false })
+  await store.undo()
+  assert.equal(store.value.articles[1].body, original)
+  await store.redo()
+  assert.equal(store.value.articles[1].body, edited)
+  assert.equal(store.value.articles[0].body, '另一篇')
+})
+
 test.after(async () => { await rm(home, { recursive: true, force: true }) })

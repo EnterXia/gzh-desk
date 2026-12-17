@@ -1,3 +1,4 @@
+import { skills } from '../shared/editorial/roles.js'
 import React from 'react'
 import { Whale } from './whale.jsx'
 import { scarves } from './office.jsx'
@@ -10,12 +11,6 @@ const descriptions = {
   editing:'对照所选风格档案检查语气、节奏和结构，提出建议。遇到 Go 示例时按需检查代码。',
   advisor:'成稿后独立核对标题、摘要和正文。只给作者风险提示，不会要求写手返工。',
   publishing:'拟定标题和摘要，检查发布格式，再交给读者盲审。这里不会自动发布文章。',
-}
-const skills = {
-  web:['search','联网检索'], research:['book','整理证据'],
-  outline:['layers','写作方案'], draft:['write','撰写初稿'], revise:['edit','修改正文'], finalize:['heading','标题与摘要'],
-  review:['book','通读审稿'], fact:['search','事实提示'], voice:['dna','校验风格'], code:['settings','静态审读'],
-  gate:['check','格式检查'], reader:['eye','独立盲审'],
 }
 const labels = {live:'工作中', done:'已交稿', halt:'已中断', return:'待核对', wait:'待命'}
 const positions = {

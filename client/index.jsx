@@ -1,3 +1,4 @@
+import { reconnectWriting } from './features/writing/jobs.js'
 import { styleText } from '../shared/style-text.js'
 // 公众号工作台浏览器半片：办公室与工作页面。
 import React from 'react'
@@ -201,7 +202,7 @@ function Workbench() {
 
   const surface = React.useRef(null)
   React.useLayoutEffect(() => {
-    loadDesk()
+    loadDesk().then(reconnectWriting)
   }, [])
   React.useEffect(() => {
     const onKey = event => {
@@ -240,7 +241,7 @@ function Workbench() {
                 <Icon name="alert" size={22} />
                 <h2>工作台没有加载起来</h2>
                 <p>{error}</p>
-                <button type="button" className="gz-btn is-primary" onClick={loadDesk}>重新连接</button>
+                <button type="button" className="gz-btn is-primary" onClick={() => loadDesk().then(reconnectWriting)}>重新连接</button>
               </div>
             </div>
           ) : ready ? <Active /> : (

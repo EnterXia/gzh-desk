@@ -14,7 +14,7 @@
 
 ![写作团队办公室中，各角色工位按进度亮灯，右侧展示当前进度](docs/screenshots/writing-team.png)
 
-想自己把关，可以开启「分阶段确认」；需要看某一步的输入、模型返回和工具调用，就点击对应角色，再选择工作步骤。有正文后点「正文排版」继续编辑、预览或复制到公众号后台。[查看编辑部完整流程](docs/editorial-guide.md)
+写作任务提交后可以切换文章或关闭浏览器，保持 DSH 宿主运行即可。想自己把关，可以开启「分阶段确认」；需要看某一步的输入、模型返回和工具调用，就点击对应角色，再选择工作步骤。有正文后点「正文排版」继续编辑、预览或复制到公众号后台。[查看编辑部完整流程](docs/editorial-guide.md)
 
 ![旧版审校办公室示意](docs/screenshots/review-office.png)
 
@@ -147,6 +147,7 @@ scripts/dev-sandbox.sh 4311
 ```text
 ~/.dsh/gzh-desk/
 ├── state.json          # 选题、文章、风格档案、数据
+├── writing-jobs/       # 宿主写作检查点与交稿记录，可能含原文及附件
 ├── settings.json       # 模型与导出目录
 ├── corpus/<dnaId>/     # 语料原文副本
 ├── files/              # 上传的封面与配图
@@ -159,6 +160,7 @@ scripts/dev-sandbox.sh 4311
 
 ```bash
 npm run build     # 打包 client/ 到 dist/client.js
+npm run typecheck # 检查已迁移的 TS 契约、工作流检查点和保存队列
 npm run watch     # 监听构建
 npm test          # node:test，覆盖状态、操作、Markdown、风格档案统计
 ```
@@ -167,9 +169,17 @@ npm test          # node:test，覆盖状态、操作、Markdown、风格档案�
 
 ```text
 src/host.js          # /gzh-desk/* 接口、鉴权、文件服务
+src/jobs/writing.js  # 宿主后台任务、进度、取消与恢复
+src/repositories/    # 工作台数据访问、批量操作与成稿事务
+shared/workflows/    # 步骤执行、检查点和写作流程定义
+shared/contracts/    # TypeScript 数据契约
 src/store.js         # 本地状态、撤销/重做、串行写入
 src/ops.js           # 选题/文章/风格档案/数据操作
-src/ai.js            # 模型选择（按用途）、写作提示词、JSON 解析、本地兜底
+src/ai/              # 模型选择、DSH 调用、JSON 解析、写作提示词
+src/agents/          # 编辑部角色注册、输入范围、输出校验
+src/modules/editorial/ # 单轮写作调用、重试与降级
+shared/editorial/    # 角色展示信息、附件权限、定稿步骤
+client/features/writing/ # 草稿、保存队列和编辑器面板
 src/topics.js        # 热点检索、候选清洗、截断兜底
 src/radar.js         # 热点发现调度：手动一轮、按间隔自动一轮
 src/dna-stats.js     # 本地语料统计（Intl.Segmenter 分词）
@@ -181,6 +191,15 @@ src/export.js        # 文章与风格档案导出、公众号内联 HTML
 shared/markdown.js   # Markdown 渲染与公众号样式
 client/              # 工作台 UI（React，构建进 DSH 客户端）
 ```
+
+### 扩展编辑部
+
+1. 在 `shared/editorial/roles.js` 声明角色 ID、名称和职责。需要显示工位时提供图标和短标签。附件默认关闭，仅提供建议的角色标记为 `advisory`。
+2. 在 `src/agents/` 定义提示词、输入构造函数 `prepare` 和结果校验函数 `validate`，在 `registry.js` 注册。按需声明 `topic`、`focus`、`schema`、`retry` 和 `maxTokens`。可参考只读标题与正文的 `reader` 和需要证据编号的 `research`。
+3. 在 `shared/workflows/writing.js` 选择调用时机。按需更新 `pipeline.js` 的团队、`departments.js` 的工位和 `writing-flow.js` 的阶段显示。旧检查点使用角色 ID，改名时需兼容历史记录。
+4. 为输入隔离、异常输出和恢复执行补充测试，运行 `npm test`、`npm run typecheck` 和 `npm run build`。
+
+编辑器按稿件创建保存队列。正文经 `saveNow` 写入，封面、状态和热点经 `saveFields` 写入。两者都使用上一次成功回执的版本。发生版本冲突时保留本地输入，禁止用新版本号自动重试覆盖远端稿件。
 
 ## 快捷键
 

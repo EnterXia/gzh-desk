@@ -149,7 +149,7 @@ export function applyOps(state, ops, now = timestamp()) {
       case 'article.update': {
         const article = articleById(state, op.id)
         if (op.expectedUpdatedAt != null && op.expectedUpdatedAt !== article.updatedAt) {
-          throw invalid('文章已修改，未覆盖新内容，请重新成文')
+          throw invalid('文章已修改，未覆盖新内容。请先复制保留本地修改，再刷新核对最新稿件')
         }
         const before = article.updatedAt
         const next = patchArticle(article, op.patch ?? {})
