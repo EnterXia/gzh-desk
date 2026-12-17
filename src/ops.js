@@ -1,11 +1,12 @@
 // 业务操作集中在一处：HTTP 层只做鉴权、解析和错误映射。
 // 每个 op 返回一张 receipt，前端据此更新本地快照，避免整页刷新。
+import { writingTopic } from '../shared/writing-topic.js'
 import { charCount, qualityOf } from './dna-stats.js'
 import { randomUUID } from 'node:crypto'
 
 const invalid = message => Object.assign(new Error(message), { status: 400 })
 
-export const ARTICLE_STATUS = ['draft', 'drafting', 'ready', 'review', 'scheduled', 'published']
+export const ARTICLE_STATUS = ['draft', 'drafting', 'ready', 'review', 'published']
 export const IDEA_STATUS = ['open', 'writing', 'used', 'archived']
 export const ASSET_KINDS = ['cover', 'image', 'reference', 'font', 'other']
 
@@ -39,6 +40,7 @@ export function makeArticle(input, profile = {}, now = timestamp()) {
   if (!title) throw invalid('文章标题不能为空')
   return {
     id: input.id || newId('art'),
+    ...(input.topic ? {topic:writingTopic(input.topic)} : {}),
     title,
     digest: clampText(input.digest, 120),
     body: clean(input.body),
@@ -51,7 +53,6 @@ export function makeArticle(input, profile = {}, now = timestamp()) {
     cover: input.cover ?? null,
     images: Array.isArray(input.images) ? input.images : [],
     metrics: input.metrics && typeof input.metrics === 'object' ? input.metrics : null,
-    scheduledAt: input.scheduledAt ?? null,
     publishedAt: input.publishedAt ?? null,
     createdAt: input.createdAt || now,
     updatedAt: now,
@@ -60,6 +61,16 @@ export function makeArticle(input, profile = {}, now = timestamp()) {
 
 function patchArticle(article, patch) {
   const next = { ...article }
+  if (patch.topic !== undefined) {
+    const topic = writingTopic(patch.topic)
+    const changed = JSON.stringify(topic) !== JSON.stringify(writingTopic(article.topic))
+    if (changed && String(article.body ?? '').trim()) {
+      throw invalid('正文已开始，热点已锁定；如需更换热点，请新建一篇文章')
+    }
+    next.topic = topic
+    // 明确移除后不再被启动时的旧稿恢复逻辑带回。
+    next.topicDetached = !topic
+  }
   if (patch.title != null) next.title = clampText(patch.title, 120).trim()
   if (patch.digest != null) next.digest = clampText(patch.digest, 120)
   if (patch.body != null) next.body = clean(patch.body)
@@ -113,18 +124,10 @@ function buildIdea(input, now) {
   const title = clampText(input?.title, 120).trim()
   if (!title) throw invalid('选题标题不能为空')
   return {
+    ...writingTopic(input),
     id: newId('idea'),
-    title,
-    angle: clampText(input?.angle, 240),
-    audience: clampText(input?.audience, 80),
-    keywords: Array.isArray(input?.keywords)
-      ? input.keywords.map(word => clampText(word, 16).trim()).filter(Boolean).slice(0, 6)
-      : [],
     heat: Math.min(5, Math.max(1, Number(input?.heat) || 3)),
-    hot: clampText(input?.hot, 24).trim(),
     status: IDEA_STATUS.includes(input?.status) ? input.status : 'open',
-    source: clampText(input?.source, 40),
-    why: clampText(input?.why, 240),
     createdAt: now,
     updatedAt: now,
   }
@@ -138,6 +141,7 @@ export function applyOps(state, ops, now = timestamp()) {
     switch (op.type) {
       case 'article.add': {
         const article = makeArticle(op.article ?? {}, state.profile, now)
+        if (state.articles.some(row => row.id === article.id)) throw invalid('文章已存在，请刷新后重试')
         state.articles.unshift(article)
         receipts.push({ type: 'article.add', id: article.id, article })
         break
@@ -172,22 +176,6 @@ export function applyOps(state, ops, now = timestamp()) {
         receipts.push({ type: 'article.publish', id: article.id, article })
         break
       }
-      case 'article.schedule': {
-        const article = articleById(state, op.id)
-        article.status = 'scheduled'
-        article.scheduledAt = op.at || now
-        article.updatedAt = now
-        receipts.push({ type: 'article.schedule', id: article.id, article })
-        break
-      }
-      case 'article.unschedule': {
-        const article = articleById(state, op.id)
-        article.status = 'ready'
-        article.scheduledAt = null
-        article.updatedAt = now
-        receipts.push({ type: 'article.unschedule', id: article.id, article })
-        break
-      }
       case 'article.cover': {
         const article = articleById(state, op.id)
         article.cover = op.cover || null
@@ -216,7 +204,7 @@ export function applyOps(state, ops, now = timestamp()) {
         const idea = ideaById(state, op.id)
         const patch = op.patch ?? {}
         if (patch.title != null) idea.title = clampText(patch.title, 120).trim()
-        if (patch.angle != null) idea.angle = clampText(patch.angle, 240)
+        if (patch.angle != null) idea.angle = clampText(patch.angle, 400)
         if (patch.audience != null) idea.audience = clampText(patch.audience, 80)
         if (patch.why != null) idea.why = clampText(patch.why, 240)
         if (patch.keywords != null) {
@@ -225,7 +213,7 @@ export function applyOps(state, ops, now = timestamp()) {
             : []
         }
         if (patch.heat != null) idea.heat = Math.min(5, Math.max(1, Number(patch.heat) || 3))
-        if (patch.hot != null) idea.hot = clampText(patch.hot, 24).trim()
+        if (patch.hot != null && patch.hot !== idea.hot) idea.hot = clampText(patch.hot, 24).trim()
         if (patch.status != null && IDEA_STATUS.includes(patch.status)) idea.status = patch.status
         if (patch.source != null) idea.source = clampText(patch.source, 40)
         idea.updatedAt = now
@@ -243,6 +231,7 @@ export function applyOps(state, ops, now = timestamp()) {
         const idea = ideaById(state, op.id)
         const article = makeArticle({
           title: idea.title,
+          topic: idea,
           digest: idea.angle,
           tags: idea.keywords,
           status: 'drafting',
@@ -260,6 +249,7 @@ export function applyOps(state, ops, now = timestamp()) {
         state.ideas.unshift(idea)
         const article = makeArticle({
           title: idea.title,
+          topic: idea,
           digest: idea.angle,
           tags: idea.keywords,
           status: 'drafting',
@@ -369,8 +359,6 @@ export function opLabel(ops) {
     'article.update': '修改文章',
     'article.delete': '删除文章',
     'article.publish': '标记发布',
-    'article.schedule': '安排发布',
-    'article.unschedule': '取消排期',
     'article.cover': '更换封面',
     'article.assist': '保存助手结果',
     'idea.add': '新增选题',

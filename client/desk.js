@@ -1,3 +1,4 @@
+import { blankDraft, editBlankDraft, hasContent } from './blank-draft.js'
 import { journal } from './journal.js'
 // 公众号工作台的浏览器状态层。只做三件事：请求 host、保存快照、把状态变化推给 React。
 import React from 'react'
@@ -12,6 +13,7 @@ const initial = {
   state: null,
   view: 'office',
   activeArticleId: null,
+  pendingArticle: null,
   officeLocked: false,
   officeVisit: 0,
   selectedDnaId: null,
@@ -48,6 +50,11 @@ export function getSnapshot() {
 
 export function setDesk(patch) {
   snapshot = { ...snapshot, ...(typeof patch === 'function' ? patch(snapshot) : patch) }
+  const pending = snapshot.pendingArticle
+  if (pending && (snapshot.activeArticleId !== pending.id || snapshot.view !== 'write' ||
+      snapshot.state?.articles.some(row=>row.id === pending.id))) {
+    snapshot = {...snapshot, pendingArticle:null}
+  }
   emit()
 }
 
@@ -93,7 +100,7 @@ export async function loadDesk() {
     const data = await request('state')
     setDesk(s => {
       const state = data.state
-      const activeArticleId = state.articles.some(row => row.id === s.activeArticleId)
+      const activeArticleId = (s.pendingArticle || state.articles.some(row => row.id === s.activeArticleId))
         ? s.activeArticleId
         : null
       const selectedDnaId = state.dnAs.some(row => row.id === s.selectedDnaId)
@@ -185,10 +192,14 @@ export async function radarLatest(direction) {
 }
 
 /** 扫一轮热点发现。不传 count 就用设置里的候选数；结果不落库，采纳与否交给用户。 */
-export async function runDiscovery({ direction, count } = {}) {
+export async function runDiscovery({ direction, count, keywords } = {}) {
   return request('topics/discover', {
     method: 'POST',
-    body: { ...(direction ? { direction } : {}), ...(count ? { count } : {}) },
+    body: {
+      ...(direction ? { direction } : {}),
+      ...(count ? { count } : {}),
+      ...(typeof keywords === 'string' ? { keywords } : {}),
+    },
   })
 }
 
@@ -228,7 +239,32 @@ export async function loadModels(force = false) {
   return data
 }
 
+// 失焦、快捷键和自动保存可能重叠，首笔创建完成后才能继续更新同一稿件。
+let firstSave
+export async function saveArticleOps(ops, options) {
+  const id = ops[0]?.id
+  if (firstSave && firstSave.id === id) await firstSave.promise
+  const pending = snapshot.pendingArticle
+  if (!pending || pending.id !== id) return dispatchOps(ops, options)
+  const result = editBlankDraft(pending, ops)
+  if (result.draft) {
+    setDesk({pendingArticle:result.draft})
+    return []
+  }
+  const promise = dispatchOps(result.ops, {label:'新建文章'})
+  firstSave = {id,promise}
+  try { return await promise }
+  finally { if (firstSave?.promise === promise) firstSave = null }
+}
+
 export async function createArticle(input) {
+  if (snapshot.view === 'write' && snapshot.officeLocked) throw Error('请等稿件保存或停止当前协作后再新建')
+  if (!hasContent(input)) {
+    if (snapshot.pendingArticle) return snapshot.pendingArticle
+    const draft = blankDraft(input)
+    setDesk({pendingArticle:draft, activeArticleId:draft.id, view:'write'})
+    return draft
+  }
   const receipts = await dispatchOps([{ type: 'article.add', article: input }], { label: '新建文章' })
   const receipt = receipts.find(row => row.type === 'article.add')
   if (receipt?.id) setDesk({ activeArticleId: receipt.id, view: 'write' })
@@ -242,7 +278,7 @@ export async function deleteArticle(id) {
 }
 
 export async function patchArticle(id, patch, label = '保存文章') {
-  return dispatchOps([{ type: 'article.update', id, patch }], { label })
+  return saveArticleOps([{ type: 'article.update', id, patch }], { label })
 }
 
 export async function uploadImage(file) {
@@ -255,6 +291,10 @@ export async function uploadImage(file) {
 }
 
 export async function chatTurn(payload, signal) {
+  const pending = snapshot.pendingArticle
+  if (pending && payload.articleId === pending.id) {
+    payload = {...payload, pendingArticle:{topic:pending.topic,dnaId:pending.dnaId, column:pending.column, tags:pending.tags}}
+  }
   return request('chat', { method: 'POST', body: payload, signal })
 }
 
@@ -425,7 +465,7 @@ export async function exportDna(id, reveal = false) {
 }
 
 export function articleById(id = snapshot.activeArticleId) {
-  return snapshot.state?.articles.find(row => row.id === id) ?? null
+  return snapshot.pendingArticle && snapshot.pendingArticle.id === id ? snapshot.pendingArticle : snapshot.state?.articles.find(row => row.id === id) ?? null
 }
 
 export function dnaById(id = snapshot.selectedDnaId) {
@@ -433,6 +473,7 @@ export function dnaById(id = snapshot.selectedDnaId) {
 }
 
 export function openArticle(id) {
+  if (snapshot.view === 'write' && snapshot.officeLocked) return toast('请等稿件保存或停止当前协作后再切换')
   setDesk({ activeArticleId: id, view: 'write' })
 }
 

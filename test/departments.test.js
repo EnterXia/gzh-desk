@@ -4,14 +4,18 @@ import { groupDesks, departmentMode } from '../client/departments.js'
 import { teamFor } from '../client/pipeline.js'
 
 for (const mode of ['quick','standard','deep']) {
-  test(mode+' 每个工位只属于一个部门，最多五位成员加阿 Q',()=>{
-    const desks = teamFor(mode,{code:{},research:{}})
-    for (const key of ['hunter','web','articles','schedule','dna']) {
+  test(mode+' 每个步骤只归一个角色，阿 Q 负责调度',()=>{
+    const desks = teamFor(mode,{code:{}})
+    for (const key of ['web']) {
       if (!desks.some(([id])=>id===key)) desks.push([key])
     }
     const groups = groupDesks(desks)
-    assert.equal(groups.length,4)
-    assert.ok(groups.every(({members})=>members.length>=2 && members.length<=5))
+    assert.equal(groups.length,5)
+    assert.deepEqual(groups.map(row=>row.name),['研究员','写手','风格编辑','定稿编辑','事实顾问'])
+    assert.deepEqual(groups[1].members.map(([key])=>key),['outline','draft','revise'])
+    assert.deepEqual(groups[3].members.map(([key])=>key),['finalize','gate','reader'])
+    assert.deepEqual(groups[0].members.map(([key])=>key),['web','research'])
+    assert.ok(groups.every(({members})=>members.length>=1 && members.length<=3))
     assert.deepEqual(groups.flatMap(g=>g.members.map(([id])=>id)).sort(), desks.map(([id])=>id).sort())
   })
 }

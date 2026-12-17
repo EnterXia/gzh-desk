@@ -156,7 +156,8 @@ function fakeCtx({ reply = '{"topics":[{"title":"新题","heat":4}]}', web = nul
             config,
             stream: async function* () {
               calls.push(config)
-              yield { type: 'text-delta', text: reply }
+              if (typeof reply === 'function') yield* reply(calls.length)
+              else yield { type: 'text-delta', text: reply }
               yield { type: 'finish', reason: { kind: 'stop' } }
             },
           }),
@@ -355,5 +356,35 @@ test('榜上那条太长就截到 24 字，徽标不会被一条长热搜撑破'
   assert.equal(result.topics[0].hot.length, 24)
   assert.ok(long.startsWith(result.topics[0].hot))
   // 榜上没有这条热榜时不做任何替换，也不报错
-  assert.deepEqual(enforceHot([{ title: '题', hot: '随便写的' }], []).topics[0].hot, '随便写的')
+  assert.deepEqual(enforceHot([{ title: '题', hot: '随便写的' }], []).topics[0].hot, '')
+})
+
+const isolatedScan = { state:demoState, discovery:{useWeb:false,sources:quietSources,direction:'ai'}, fetchText:hotStub }
+
+test('工具返回空列表时仍检查正文，不重复请求', async () => {
+  const {ctx,calls} = fakeCtx({reply:()=>[
+    {type:'tool-call-delta',argumentsDelta:'{"topics":[]}'},
+    {type:'text-delta',text:'{"topics":[{"title":"正文里的选题"}]}'},
+  ]})
+  const result = await discoverTopics(ctx, isolatedScan)
+  assert.equal(result.topics[0].title,'正文里的选题')
+  assert.equal(calls.length,1)
+})
+
+test('选题格式不完整只补一次，重试仍异常时提示格式问题',async()=>{
+  const {ctx,calls}=fakeCtx({reply:n=>[{type:'text-delta',text:n===1?'格式异常':'{"topics":[{"title":"补回的新题"}]}'}]})
+  assert.equal((await discoverTopics(ctx,isolatedScan)).topics[0].title,'补回的新题')
+  assert.equal(calls.length,2)
+  const broken=fakeCtx({reply:'模型没有输出结构化内容'})
+  await assert.rejects(discoverTopics(broken.ctx,isolatedScan),/格式异常/)
+  assert.equal(broken.calls.length,2)
+})
+
+test('空列表、全部重复各自说明原因，不重复消费',async()=>{
+  const empty=fakeCtx({reply:'{"topics":[]}'})
+  await assert.rejects(discoverTopics(empty.ctx,isolatedScan),/空列表/)
+  assert.equal(empty.calls.length,1)
+  const duplicate=fakeCtx()
+  await assert.rejects(discoverTopics(duplicate.ctx,{...isolatedScan,state:{ideas:[{title:'新题'}]}}),/重复/)
+  assert.equal(duplicate.calls.length,1)
 })

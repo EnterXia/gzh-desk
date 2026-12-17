@@ -39,12 +39,27 @@ export function normalizeDirection(id) {
   return DIRECTION_IDS.includes(id) ? id : DEFAULT_DIRECTION
 }
 
-function splitTerms(value, limit = 6) {
+export function splitTerms(value, limit = 6) {
   return String(value ?? '')
     .split(/[,，、\n;；]+/)
     .map(word => word.trim())
     .filter(Boolean)
     .slice(0, limit)
+}
+
+/**
+ * 用户填了关注词时，planner 还没回话也要有能搜的东西：
+ * 拿前两个词各铺三条常用问法，中文为主，覆盖「最新」「官方」「评测」三种意图。
+ */
+export function keywordQueries(keywords, limit = 4) {
+  const words = splitTerms(keywords)
+  if (!words.length) return []
+  const suffixes = ['最新', '发布 官方', '评测 问题']
+  const queries = []
+  for (const suffix of suffixes) {
+    for (const word of words.slice(0, 2)) queries.push(`${word} ${suffix}`)
+  }
+  return queries.slice(0, limit)
 }
 
 /**
@@ -56,7 +71,9 @@ export function hotQueries({ directionId, keywords, limit = 3 } = {}) {
   const wanted = limit === undefined ? 3 : Number(limit)
   const cap = Math.max(0, Math.min(HOT_SOURCES.length, Number.isFinite(wanted) ? Math.round(wanted) : 3))
   if (!cap) return []
-  const terms = direction.id === 'custom' ? splitTerms(keywords) : direction.terms
+  /* 用户自己填的关注词优先于方向自带的词：他写下的就是他现在最想看的。 */
+  const words = splitTerms(keywords)
+  const terms = words.length ? [...new Set([...words, ...direction.terms])] : direction.terms
   const queries = terms.length
     ? terms.slice(0, cap).map((term, index) => `${HOT_SOURCES[index % HOT_SOURCES.length]} ${term} 今天`)
     : HOT_SOURCES.slice(0, cap).map(source => `${source} 今天`)

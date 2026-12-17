@@ -1,4 +1,5 @@
 import React from 'react'
+import { Whale } from './whale.jsx'
 
 // 路线与办公室共用 640 × 560 坐标，终点是两人面对面的位置。
 const visits = [
@@ -155,16 +156,8 @@ export function Roamer({desk,index,color,select}) {
     <svg viewBox="0 0 76 104" aria-hidden="true">
       <ellipse cx="35" cy="98" rx="24" ry="5" fill="#263043" opacity=".12"/>
       <g className="gz-stride">
-        <path d="M26 78Q5 81 10 61" stroke="#1a1c23" strokeWidth="6" fill="none" strokeLinecap="round"/>
-        {[-1,1].map(side=><g key={side} className="gz-shoe" style={{animationDelay:side<0?'-.22s':'0s'}}>
-          <path d={'M'+(38+side*7)+' 75v19h4'} fill="none" stroke="#15171e" strokeWidth="10" strokeLinecap="round"/>
-        </g>)}
         <g className="gz-bounce">
-          <path d="M22 81Q19 41 37 42Q56 41 54 81Z" fill="#1b1d24"/>
-          <path d="M27 58L19 73M49 58L60 69" stroke="#171922" strokeWidth="8" fill="none" strokeLinecap="round"/>
-          <path d="M17 33L16 18Q16 16 19 18L28 24Q36 21 46 24L56 17Q59 16 59 19L58 34C66 60 10 60 17 33" fill="#16181e"/>
-          {[34,50].map(x=><g key={x}><ellipse cx={x} cy="37" rx="4.7" ry="6" fill="white"/><circle cx={x+1.7} cy="37" r="2.8"/></g>)}
-          <path d="M19 48Q38 54 56 48V56Q39 62 19 56ZM24 55L17 69L25 72L31 56" fill={color}/>
+          <g transform="translate(41 41) scale(.82)"><Whale color={color}/></g>
         </g>
       </g>
     </svg>

@@ -1,21 +1,23 @@
-const departments = [
-  ['topics', '选题部', ['hunter', 'web', 'research']],
-  ['writing', '创作部', ['outline', 'draft', 'revise', 'finalize']],
-  ['editing', '审校部', ['review', 'fact', 'voice', 'code', 'gate', 'reader']],
-  ['publishing', '出版部', ['dna', 'articles', 'schedule']],
+const workflows = [
+  ['study', '研究员', ['web', 'research']],
+  ['writing', '写手', ['outline', 'draft', 'revise']],
+  ['editing', '风格编辑', ['review', 'voice', 'code']],
+  ['publishing', '定稿编辑', ['finalize', 'gate', 'reader']],
+  ['advisor', '事实顾问', ['fact']],
 ]
 
 export function groupDesks(desks) {
   const byId = new Map(desks.map(desk => [desk[0], desk]))
-  return departments.map(([id, name, keys]) => ({
+  return workflows.map(([id, name, keys]) => ({
     id, name, members: keys.map(key => byId.get(key)).filter(Boolean),
   }))
 }
 
-// 首页只汇总实际调用。并行任务优先显示工作中，不能因一人交稿就让部门休眠。
+// 首页只汇总实际调用。并行核验中只要还有步骤在运行，工位就保持亮屏。
 export function officeMode(step, phase, busy) {
   if (busy) return 'live'
   if (!step) return 'wait'
+  if (step.advisory) return step.failure ? 'wait' : step.ended ? 'done' : 'live'
   if (step.failure) return 'halt'
   if (step.ended) return step.response?.blockers?.length ? 'return' : 'done'
   return phase === 'running' ? 'live' : 'halt'

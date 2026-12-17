@@ -4,7 +4,6 @@ export const STATUS = {
   drafting: { label: '写作中', tone: 'amber' },
   ready: { label: '待发布', tone: 'blue' },
   review: { label: '审校中', tone: 'violet' },
-  scheduled: { label: '已排期', tone: 'green' },
   published: { label: '已发布', tone: 'ink' },
   open: { label: '待写', tone: 'neutral' },
   writing: { label: '写作中', tone: 'amber' },
@@ -50,27 +49,10 @@ export function readingTime(words) {
   return Math.max(1, Math.round((Number(words) || 0) / 420))
 }
 
-export function monthMatrix(year, month) {
-  const first = new Date(year, month, 1)
-  const start = (first.getDay() + 6) % 7
-  const days = new Date(year, month + 1, 0).getDate()
-  const cells = []
-  for (let i = 0; i < start; i += 1) cells.push(null)
-  for (let day = 1; day <= days; day += 1) cells.push(new Date(year, month, day))
-  while (cells.length % 7 !== 0) cells.push(null)
-  return cells
-}
-
 export function toDateInput(date) {
   const d = new Date(date)
   const offset = d.getTimezoneOffset() * 60000
   return new Date(d.getTime() - offset).toISOString().slice(0, 10)
-}
-
-export function toDateTimeInput(date) {
-  const d = new Date(date)
-  const offset = d.getTimezoneOffset() * 60000
-  return new Date(d.getTime() - offset).toISOString().slice(0, 16)
 }
 
 export function clamp(value, min, max) {

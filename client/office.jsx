@@ -1,10 +1,11 @@
 import React from 'react'
+import { Whale } from './whale.jsx'
 import { useRoaming, Roamer, positionFor as position } from './roaming.jsx'
 import { departmentMode } from './departments.js'
 
 export const scarves = {
-  topics:'#eda62c', writing:'#397bea', editing:'#0ca799', publishing:'#9165d4',
-  articles:'#455cbf', web:'#1787cb', dna:'#bc5086', schedule:'#82913d', chief: '#ed473c', hunter: '#e78e30', research: '#139687', outline: '#9760e4',
+  topics:'#eda62c', study:'#eda62c', advisor:'#009ead', writing:'#397bea', editing:'#0ca799', publishing:'#9165d4',
+  articles:'#455cbf', web:'#1787cb', dna:'#bc5086', chief: '#ed473c', research: '#139687', outline: '#9760e4',
   draft: '#3679ef', review: '#338b81', fact: '#009ead', voice: '#ed719c',
   code: '#597bc4', revise: '#ed8846', finalize: '#e4b030', gate: '#36ae86', reader: '#9165d4',
 }
@@ -19,7 +20,7 @@ export function Room({ uid, height }) {
     side: ['#c4c6cb', '#e4e5e8', '#fafafa'],
     fabric: ['#b5b9bf', '#e2e4e6', '#fafbfc'],
     leather: ['#35363d', '#51555e', '#737781'],
-    fur: ['#0b0c11', '#191b22', '#343840'],
+
     standby: ['#050608', '#121316', '#292a2e'],
     metal: ['#6e7278', '#fff', '#8a9098'],
     pot: ['#b7bdc0', '#f6f6f5', '#fff'],
@@ -153,20 +154,13 @@ export function Desk({ uid, id, slot, mode }) {
         {[-22,-14,14,22].map(x=><circle key={x} cx={x} cy={Math.abs(x)===22?117:126} r="2.2" fill="#63676e"/>)}
         <rect x="-21" y="79" width="42" height="19" rx="7" fill={chief?'#3b3c42':'#c9ccd1'}/>
         {id && <g>
-          <path d="M-9 91Q-38 100-30 77" fill="none" stroke="#18191e" strokeWidth="6" strokeLinecap="round" className="gz-cat-tail"/>
-          <path d="M-15 86Q-17 46 0 46T15 86Z" fill={paint('fur')}/>
-          {live && [-1,1].map(side=><g key={side} transform={`scale(${side} 1)`}>
-            <path className={side < 0 ? 'gz-paw-left' : 'gz-paw-right'} d="M12 71Q27 68 21 53" stroke="#1b1c20" strokeWidth="8" strokeLinecap="round" fill="none"/>
-          </g>)}
           {!awake && <g fill="none" stroke="#535c6b" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" className="gz-snore">
-            <path d="M20 44h4l-4 4h4M27 38h6l-6 6h6M36 30h8l-8 8h8"/>
+            <path d="M20 39h4l-4 4h4M27 33h6l-6 6h6M36 25h8l-8 8h8"/>
           </g>}
           <g className={awake ? 'gz-animal' : 'gz-doze'}>
-            <path d="M-16 44L-17 30Q-17 27-14 29L-6 35Q0 33 6 35L14 29Q17 27 17 30L16 44C26 65-26 65-16 44Z" fill={paint('fur')}/>
-            <path d="M-14 58Q0 61 14 58V65Q0 68-14 65Z" fill={color}/>
-            <path d="M9 63L24 69L20 74L8 65" fill={color}/>
-            {!awake && <path d="M-12 47q3 6 7 0M0 47q3 6 7 0" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round"/>}
-            {chief && <path d="M-7 35Q-1 35-3 28Q3 30 3 36" fill="#191b20"/>}
+            <g transform="translate(0 39) scale(.78)">
+              <Whale view="back" color={color} asleep={!awake} typing={live}/>
+            </g>
           </g>
         </g>}
         <rect x="-18" y="71" width="36" height="35" rx="8" fill={chief?'#303138':'#c4c7cb'}/>

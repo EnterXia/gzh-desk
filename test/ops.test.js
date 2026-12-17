@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildSeed } from '../src/seed.js'
+import { buildSeed, migrateState } from '../src/seed.js'
 import { applyOps, opLabel } from '../src/ops.js'
 
-test('创建、更新、排期、发布与删除文章', () => {
+test('创建、更新、发布与删除文章', () => {
   const state = buildSeed()
   const before = state.articles.length
   const [created] = applyOps(state, [{ type: 'article.add', article: { title: '测试文章', status: 'drafting', tags: ['测试'] } }])
@@ -13,10 +13,6 @@ test('创建、更新、排期、发布与删除文章', () => {
 
   applyOps(state, [{ type: 'article.update', id, patch: { title: '改过的标题', body: '正文' } }])
   assert.equal(state.articles.find(row => row.id === id).title, '改过的标题')
-
-  applyOps(state, [{ type: 'article.schedule', id, at: '2026-12-20T12:00:00.000Z' }])
-  assert.equal(state.articles.find(row => row.id === id).status, 'scheduled')
-  assert.equal(state.articles.find(row => row.id === id).scheduledAt, '2026-12-20T12:00:00.000Z')
 
   applyOps(state, [{ type: 'article.publish', id }])
   assert.equal(state.articles.find(row => row.id === id).status, 'published')
@@ -162,4 +158,13 @@ test('助手结果有大小上限，坏数据进不来', () => {
   applyOps(state, [{ type: 'article.assist', id, task: 'draft', entry: { text: 'y'.repeat(70_000) } }])
   assert.equal(state.articles.find(row => row.id === id).assist.draft.text.length, 60_000)
   assert.throws(() => applyOps(state, [{ type: 'article.assist', id, task: 'polish', entry: { text: '正文' } }]), /不支持的助手任务/)
+})
+
+test('旧数据里的已排期文章迁移为待发布', () => {
+  const state = buildSeed()
+  state.articles.push({ id: 'art_old', title: '旧稿', status: 'scheduled', scheduledAt: '2026-12-20T12:00:00.000Z' })
+  const migrated = migrateState(state)
+  const article = migrated.articles.find(row => row.id === 'art_old')
+  assert.equal(article.status, 'ready')
+  assert.equal('scheduledAt' in article, false)
 })

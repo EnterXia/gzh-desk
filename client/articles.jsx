@@ -12,7 +12,6 @@ const STATUS_FILTERS = [
   { id: 'drafting', label: '写作中' },
   { id: 'review', label: '审校中' },
   { id: 'ready', label: '待发布' },
-  { id: 'scheduled', label: '已排期' },
   { id: 'published', label: '已发布' },
 ]
 
@@ -84,7 +83,6 @@ export function ArticlesPage() {
   const dnAs = state?.dnAs ?? []
   const totalWords = articles.reduce((sum, row) => sum + wordCount(row.body), 0)
   const ready = articles.filter(row => row.status === 'ready').length
-  const scheduled = articles.filter(row => row.status === 'scheduled').length
   const published = articles.filter(row => row.status === 'published').length
   const visible = [...articles]
     .filter(row => (filter === 'all' || row.status === filter)
@@ -118,7 +116,6 @@ export function ArticlesPage() {
       <div className="gz-stat-strip">
         <div><span>全部稿件</span><b>{articles.length}</b><small>篇</small></div>
         <div><span>待发布</span><b>{ready}</b><small>篇已就绪</small></div>
-        <div><span>已排期</span><b>{scheduled}</b><small>篇等待推送</small></div>
         <div><span>累计字数</span><b>{formatNumber(totalWords)}</b><small>约 {Math.max(1, Math.round(totalWords / 420))} 分钟阅读</small></div>
       </div>
 

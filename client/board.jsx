@@ -1,10 +1,12 @@
+import { Publication } from './publication.jsx'
+import { boardTopic } from '../shared/writing-topic.js'
 import React from 'react'
 import { loadBoard } from './desk.js'
 import { Icon } from './ui.jsx'
 
 const PAGE_SIZE = 10
 
-export function Board({ sources, ideas, onTake, id, setId, onLoading }) {
+export function Board({ sources, ideas, onTake, onBegin, busy, id, setId, onLoading }) {
   const [boards, setBoards] = React.useState(new Map())
   const [saving, setSaving] = React.useState('')
   const active = sources.find(row => row.id === id)
@@ -36,7 +38,7 @@ export function Board({ sources, ideas, onTake, id, setId, onLoading }) {
   const save = async row => {
     setSaving(row.title)
     try {
-      await onTake({ title: row.title, source: active.name })
+      await onTake(boardTopic(row,active.name))
     } finally {
       setSaving('')
     }
@@ -75,11 +77,15 @@ export function Board({ sources, ideas, onTake, id, setId, onLoading }) {
               {/^https?:\/\//i.test(row.link)
                 ? <a href={row.link} target="_blank" rel="noopener noreferrer">{row.title} ↗</a>
                 : row.title}
+              <Publication topic={row} hideUnknown/>
             </div>
             <small>{row.heat}</small>
+            <div className="gz-board-actions">
             <button type="button" className="gz-take is-go" disabled={saved || !!saving} onClick={() => save(row)}>
               {saved ? '已收录' : saving === row.title ? '收录中…' : '收录'}
             </button>
+            <button type="button" className="gz-take is-go" disabled={!!busy || !!saving} onClick={()=>onBegin(boardTopic(row,active.name))}>开始创作</button>
+            </div>
           </div>
         )
       })}

@@ -87,25 +87,26 @@ export class Radar {
    * 扫一轮。同一个方向正在扫的时候再点，就复用那一轮的结果，不重复计费；
    * 不同方向互不影响，可以各扫各的。
    */
-  async run({ count, direction, source = 'manual' } = {}) {
+  async run({ count, direction, keywords, source = 'manual' } = {}) {
     const settings = await this.settings.get()
     const id = normalizeDirection(direction ?? settings.discovery?.direction)
     const running = this.inflight.get(id)
     if (running) return running
     const before = this.stateOf(id)
-    this.states.set(id, { ...before, direction: id, running: true, phase: 'sources', error: null })
+    this.states.set(id, { ...before, activity:[], direction: id, running: true, phase: 'sources', error: null })
     const task = (async () => {
       try {
         const result = await discoverTopics(this.ctx, {
           state: await this.store.read(),
-          discovery: { ...(settings.discovery ?? {}), direction: id },
+          discovery: { ...(settings.discovery ?? {}), direction: id, intelligence:true, ...(keywords === undefined ? {} : { keywords }) },
           count: Math.min(KEEP_TOPICS, Math.max(1, Number(count) || Number(settings.discovery?.count) || 6)),
-          signal: AbortSignal.timeout(180_000),
+          signal: AbortSignal.timeout(480_000),
           fetchText: this.fetchText,
           onPhase: patch => {
             const current = this.stateOf(id)
             this.states.set(id, {
               ...current,
+              activity:patch.activity ?? current.activity,
               phase: patch.phase ?? current.phase,
               queries: patch.queries ?? current.queries,
               sourceCount: patch.web?.sources ?? current.sourceCount,
@@ -126,6 +127,8 @@ export class Radar {
           queries: result.queries,
           sourceCount: result.web?.used ? result.web.sources.length : 0,
           dropped: result.dropped,
+          partial: result.partial,
+          activity: result.activity, professional:result.professional,
           hotlist: result.hotlist ?? null,
           source,
         })

@@ -2,21 +2,24 @@ import React from 'react'
 import { Island } from './department.jsx'
 import { Icon } from './ui.jsx'
 import { scarves } from './office.jsx'
+import { pageForActive, pageWindow } from './workroom-paging.js'
 
-const seats = [[23,20],[77,20],[13,50],[87,50],[23,80],[77,80]]
+const seats = [[23,20],[77,20],[13,50],[87,50],[23,80],[77,80],[50,10],[50,90]]
 const librarySeats = {
   1:[[50,18]], 2:[[22,23],[78,77]], 3:[[22,23],[78,23],[50,83]],
   4:[[22,22],[78,22],[22,78],[78,78]], 5:[[22,22],[78,22],[13,54],[87,54],[50,83]],
 }
-const colors = ['#4578da','#ed6858','#27354b','#dd9241','#9770cc','#269a82']
+const colors = ['#4578da','#ed6858','#27354b','#dd9241','#9770cc','#269a82','#3d7fa6','#c05a8e']
 
 export function Workroom({ lab=false, title, note, status, action, nodes, active, onSelect, working, gathering=false, onAgent, agentLabel, tabs, tab, onTab, children }) {
   const panel = React.useRef(null)
   const selected = nodes.findIndex(node=>node.id===active)
-  const first = Math.max(0, Math.floor(selected/seats.length))*seats.length
-  const visible = nodes.slice(first,first+seats.length)
+  const activePage = pageForActive(nodes, active)
+  const [page, setPage] = React.useState(activePage)
+  const { page: currentPage, pages, items: visible } = pageWindow(nodes, page)
   const positions = lab && !tabs ? librarySeats[visible.length] ?? seats : seats
   const agent = lab ? '蒸馏研究员' : '热点观察员'
+  React.useEffect(()=>{ setPage(activePage) }, [active, nodes.length, selected, activePage])
   React.useLayoutEffect(()=>{panel.current.scrollTop=0},[tab,active])
   return <div className="gz-write">
     <div className="gz-studio-team">
@@ -51,6 +54,11 @@ export function Workroom({ lab=false, title, note, status, action, nodes, active
               </button>
             )}
           </div>
+          {pages > 1 && <div className="gz-network-pager" aria-label="节点分页">
+            <button type="button" aria-label="上一页" disabled={currentPage<=0} onClick={()=>setPage(currentPage-1)}><Icon name="chevronLeft" size={13}/></button>
+            <span>第 {currentPage+1} / {pages} 页</span>
+            <button type="button" aria-label="下一页" disabled={currentPage>=pages-1} onClick={()=>setPage(currentPage+1)}><Icon name="chevronRight" size={13}/></button>
+          </div>}
         </div>
         <div className="gz-room-data">
           {tabs && <nav className="gz-side-tabs" aria-label={title+'内容'}>

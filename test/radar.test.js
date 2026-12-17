@@ -141,13 +141,13 @@ test('同一个方向并发点两次只跑一轮，不同方向各跑各的', as
     radar.run({ direction: 'health', count: 3 }),
     radar.run({ direction: 'health', count: 3 }),
   ])
-  assert.equal(started.length, 1)
+  assert.equal(started.length, 5)
   assert.equal(a.topics[0].title, b.topics[0].title)
   assert.equal(a.ok, true)
   assert.equal(a.direction, 'health')
   assert.equal(a.source, 'manual')
   const other = await radar.run({ direction: 'ai', count: 3 })
-  assert.equal(started.length, 2)
+  assert.equal(started.length, 10)
   assert.equal(other.direction, 'ai')
 })
 
@@ -160,7 +160,7 @@ test('扫描过程中把阶段和检索词推出来，页面才能显示在转�
   await new Promise(resolve => setTimeout(resolve, 1))
   const mid = radar.snapshot('health')
   assert.equal(mid.running, true)
-  assert.equal(mid.phase, 'thinking')
+  assert.equal(mid.phase, 'planner')
   assert.deepEqual(mid.queries, ['百度热搜榜 养生 今天', '头条热榜 健康 今天'])
   await running
   assert.equal(radar.snapshot('health').running, false)
@@ -173,7 +173,7 @@ test('Radar.tick 按设置里的方向跑一轮', async () => {
   const store = { read: async () => ({ profile: {}, ideas: [], dnAs: [] }) }
   const radar = new Radar({ ctx, store, settings, fetchText: hotFetch })
   const result = await radar.tick(at(13))
-  assert.equal(started.length, 1)
+  assert.equal(started.length, 5)
   assert.equal(result.direction, 'health')
   assert.equal(result.source, 'auto')
 })
@@ -188,9 +188,9 @@ test('已经跑过一轮的方向，同一天不再自动跑', async () => {
   // 所以把 lastAt 换成同一天的可控值——测的是「同一天不再跑」，不是「今天几号」。
   radar.states.get('health').lastAt = new Date(at(13, 1)).toISOString()
   assert.equal(await radar.tick(at(13, 20)), null)
-  assert.equal(started.length, 1)
+  assert.equal(started.length, 5)
   assert.ok(await radar.tick(at(14, 8)))
-  assert.equal(started.length, 2)
+  assert.equal(started.length, 10)
 })
 
 test('扫描时先把 sources 阶段推出来，页面靠它转第一圈', async () => {
@@ -205,7 +205,7 @@ test('扫描时先把 sources 阶段推出来，页面靠它转第一圈', async
   await new Promise(resolve => setTimeout(resolve, 1))
   phases.push(radar.snapshot('health').phase)
   await running
-  assert.equal(phases[0], 'thinking')
+  assert.equal(phases[0], 'planner')
   assert.equal(radar.snapshot('health').hotlist.count, 6)
 })
 

@@ -1,3 +1,6 @@
+import { TopicPicker } from './topic-picker.jsx'
+import { Attachments } from './attachments.jsx'
+import { REWRITE_DIRECTION } from '../shared/attachments.js'
 import { styleText } from '../shared/style-text.js'
 import React from 'react'
 import { Icon } from './ui.jsx'
@@ -7,6 +10,8 @@ import { SpecialistPanel, useSpecialists } from './specialists.jsx'
 import { Activity } from './activity.jsx'
 import { groupDesks } from './departments.js'
 import { DepartmentScene, DepartmentProfile } from './department.jsx'
+import { searchState } from './writing-flow.js'
+import { WritingFlow } from './writing-flow.jsx'
 import { Office, scarves } from './office.jsx'
 import { authorDraft, needsFinalization, teamFor, modes } from './pipeline.js'
 
@@ -42,17 +47,62 @@ function TraceError({ message, full }) {
   )
 }
 
-function Exchange({ step, task, live, failure }) {
+const independent = {
+  research:'只按原题和材料查找证据、反例和资料缺口。',
+  web:'按公开关键词检索资料。',
+  fact:'依据原稿和证据核对事实。',
+  code:'独立核对代码与正文结论。',
+  gate:'本地检查标题、摘要和正文格式。',
+  reader:'只看标题和正文，模拟普通读者。',
+}
+
+function StyleEvidence({step,task,live}) {
+  const trace = step.styleTrace
+  if (!trace) {
+    if (live) return <small>DNA · 等待本次调用记录</small>
+    return <small>DNA · {styleText(step.dna) || '无记录'} · 未记录规则明细</small>
+  }
+  if (trace.kind==='independent') return <aside className="gz-style-proof">
+    <strong>独立执行 · 未传入 DNA</strong>
+    <p>{independent[task]}</p>
+  </aside>
+  if (trace.kind==='missing') return <aside className="gz-style-proof">
+    <strong>未传入 DNA</strong><p>本次没有可用的风格内容，按通用要求执行。</p>
+  </aside>
+  return <aside className="gz-style-proof">
+    <strong>DNA · {styleText(trace.name)}</strong>
+    <p>本次指令包含 {trace.rules.length} 项规则{trace.sources.length ? '、'+trace.sources.length+' 篇参考原文' : ''}。展开可对照交稿。</p>
+    <div className="gz-style-rules">
+      {trace.rules.map(({name,manual,start,length})=>{
+        const from = trace.offset + start
+        return <Record key={name} label={name+(manual?' · 手动优先':'')} value={step.instructions.slice(from,from+length)}/>
+      })}
+      {trace.sources.length>0 && <Record label="参考原文" value={trace.sources.join('\n')}/>}
+    </div>
+  </aside>
+}
+
+function Exchange({ step, task, live, failure, foldPlan }) {
   if (!step) return <p className="gz-team-wait">尚未调用，按稿件需要调度。</p>
   const attempts = step.attempts ?? []
   return (
     <div className="gz-team-proof">
       <small>
-        {[step.model ?? attempts.at(-1)?.model, styleText(step.dna), new Date(step.started).toLocaleTimeString()]
+        {[step.model ?? attempts.at(-1)?.model, new Date(step.started).toLocaleTimeString()]
           .filter(Boolean)
           .join(' · ')}
       </small>
+      {foldPlan && step.ended && <Record label="起草前的写作方案" value={step.text} />}
       {failure && <TraceError message={failure} />}
+      {task==='web' && step.ended && !step.response?.sources?.length &&
+        <>
+          <p>{searchState(step.response)==='empty' ? '没有找到可用的网页资料' :
+            searchState(step.response)==='unavailable' ? '联网检索未启用或未配置' : '联网检索请求失败'}，本轮继续使用已有材料。</p>
+          {step.response?.warning?.includes('DeepSeek search request failed') &&
+            <p>搜索服务与对话模型单独配置。请在 Harness 的「插件 → 内置插件设置 → 网页搜索与抓取」中检查 DeepSeek 搜索地址和网络连接。</p>}
+          {step.response?.warning && <TraceError message={step.response.warning}/>}
+        </>}
+      <StyleEvidence step={step} task={task} live={live} />
       {live && <p>请求已发出，正在等待返回。</p>}
       {!live && !step.ended && !attempts.length && !step.response && <p>本步没有收到可展示的返回。</p>}
       {step.input?.作者要求 && <p>写作要求 · {step.input.作者要求}</p>}
@@ -65,9 +115,9 @@ function Exchange({ step, task, live, failure }) {
             ))}
         </div>
       )}
-      {step.ended && (
+      {step.ended && !foldPlan && (
         <>
-          <strong>{task === 'finalize' ? '选定的标题与摘要' : '交稿记录'}</strong>
+          <strong>{task === 'outline' ? '起草前的写作方案' : task === 'finalize' ? '选定的标题与摘要' : '交稿记录'}</strong>
           <p className="gz-delivery" tabIndex={0}>
             {step.text}
           </p>
@@ -77,7 +127,7 @@ function Exchange({ step, task, live, failure }) {
         <Record label="优选标题 · 前五" value={step.response.titles.slice(0, 5)} />
       )}
       {typeof step.response === 'object' && (
-        <Record label={task === 'finalize' ? '全部候选和选中序号' : '完整结构化结果'} value={step.response} />
+        <Record label={task === 'outline' ? '原始策划数据' : task === 'finalize' ? '全部候选和选中序号' : '完整结构化结果'} value={step.response} />
       )}
       {!step.ended && typeof step.response === 'string' && <Record label="返回内容" value={step.response} />}
       <Record label="证据原文与来源" value={step.materials} />
@@ -112,19 +162,25 @@ function Clock({ start }) {
 }
 
 export function Editorial({
-  articles, current, inspect, showHistory, startWithSource,
+  articles, current, inspect, showHistory, startWithSource, bodyOutline,
   session,
   styleName,
+  dnaId,
+  dnAs = [],
+  onDnaChange,
   direction,
   onDirection, allowSearch, setAllowSearch,
   acceptCurrent,
   start,
   stop,
-  disabled,
+  disabled: unavailable, attachments, onAttachments, topic, onTopic, topicLocked,
   saved,
   prefs = { mode: 'standard' },
   configure,
   canResume,
+  assistant,
+  toolsOpen = false,
+  onToolsOpen,
 }) {
   const { steps, phase, error, round = 0 } = session
   const running = phase === 'running'
@@ -132,7 +188,21 @@ export function Editorial({
   const members = teamFor(session.mode ?? prefs.mode, steps)
   const team = [...members, ['chief','阿 Q · 派工','根据作者要求安排分工'], ['decision','阿 Q · 审稿决定','汇总审稿意见，决定是否修订']]
   const [brief,setBrief] = React.useState('')
-  const working = team.filter(([id]) => steps[id] && !steps[id].ended && !steps[id].failure)
+  const [pending,setPending] = React.useState([])
+  const [importing,setImporting] = React.useState(false)
+  const disabled = unavailable || importing
+  const [picked,setPicked] = React.useState(null)
+  const topicPicker = <TopicPicker topic={current ? topic : picked} disabled={disabled || !saved} locked={topicLocked}
+    change={row=>{ if (current) onTopic(row); else setPicked(row); choose(false) }}/>
+  const attachmentPicker = <Attachments rows={attachments ?? pending} change={onAttachments ?? setPending}
+    busy={importing} setBusy={setImporting} disabled={disabled}
+    onRewrite={() => {
+      // 改写入口：导入原文后把改写要求写进指令，仍由作者点按钮开始。
+      const add = value => value?.includes('改写附件文章') ? value : [value?.trim(), REWRITE_DIRECTION].filter(Boolean).join('\n\n')
+      if (onDirection) onDirection(add(direction))
+      else setBrief(add(brief))
+    }}/>
+  const working = team.filter(([id]) => id !== 'hunter' && steps[id] && !steps[id].ended && !steps[id].failure)
   const [pinned, pin] = React.useState(null)
   const [version, setVersion] = React.useState(null)
   const [expanded, expand] = React.useState(false)
@@ -146,23 +216,15 @@ export function Editorial({
   const departments = groupDesks(station.desks)
   const department = departments.find(row => row.id === departmentId)
   const locked = disabled || !saved
-  const choose = value => { showLead(false); setHistory(value); station.select(null) }
+  const choose = value => { showLead(false); setHistory(value); station.select(null); onToolsOpen?.(false) }
   const dialog = React.useRef(null)
-  const follow =
-    (session.checkpoint === 'save' ? 'finalize' : null) ??
-    working[0]?.[0] ??
-    team.find(([id]) => steps[id]?.failure)?.[0] ??
-    (phase === 'blocked' ? team.find(([id]) => steps[id]?.response?.blockers?.length)?.[0] : null) ??
-    Object.keys(steps).sort((a, b) => steps[b].ended - steps[a].ended)[0]
-  const focus = Math.max(
-    0,
-    team.findIndex(([id]) => id === (pinned ?? follow)),
-  )
+  const [fromFlow, markFlow] = React.useState(false)
+  const focus = Math.max(0, team.findIndex(([id]) => id === pinned))
   const [id, name, duty] = team[focus]
   const latest = steps[id]
   const versions = latest ? [...(latest.versions ?? []), latest] : []
   const step = versions.find((row) => row.started === version) ?? latest
-  const live = running && step && !step.ended && !step.failure && step === latest
+  const live = (running || step?.advisory) && step && !step.ended && !step.failure && step === latest
   const incomplete = needsFinalization(session)
   const status = saving
     ? '正在保存'
@@ -172,23 +234,34 @@ export function Editorial({
           phase
         ] ?? '准备就绪')
   const select = (i) => {
+    markFlow(false)
     choose(false)
     pin(i === null ? null : team[i][0])
     setVersion(null)
   }
+  const openTools = () => {
+    showLead(false)
+    setHistory(false)
+    station.select(null)
+    pin(null)
+    setVersion(null)
+    onToolsOpen?.(true)
+  }
   const visit = (key, started) => {
+    onToolsOpen?.(false)
     if (key === 'chief') return select(null)
     if (!department) {
+      select(null)
       showLead(true)
       enter(key)
       return
     }
-    if (['dna','articles','schedule'].includes(key)) {
+    if (['dna','articles'].includes(key)) {
       if (locked || station.busy) return toast('请等当前任务结束并保存后再切换页面')
       return setView(key)
     }
     showLead(false)
-    if (['web','hunter'].includes(key) && !started && (!steps[key] || overview || history)) {
+    if (key==='web' && !started && (!steps[key] || overview || history)) {
       setHistory(false)
       station.select(key)
       return
@@ -200,26 +273,75 @@ export function Editorial({
     select(null)
     start(resume, keepBody)
   }
-  const dispatch = steps.chief?.ended ? steps.chief.response : null
-  const route = dispatch && [
-    dispatch.hunt && '热点选题',
-    dispatch.query && '网络搜索',
-    dispatch.research && '研究',
-    '策划与起草', session.mode==='quick' ? '审稿' : '核实与风格并审', '标题', '质检', '读者盲审',
-  ].filter(Boolean)
+  const openStep = (key, started) => {
+    const index = team.findIndex(([id])=>id===key)
+    if (index < 0) return
+    select(index)
+    setVersion(started)
+    markFlow(true)
+    enter(departments.find(d=>d.members.some(([task])=>task===key))?.id ?? null)
+  }
+  const backToFlow = () => { enter(null); select(null) }
   const currentDraft = authorDraft(session)
   const resumable = ['error', 'stopped', 'paused'].includes(phase)
+  const agentDetail = Boolean(pinned && !station.selected)
+  const showBody = id === 'outline' && bodyOutline && !live && session.checkpoint !== 'outline'
+  const inspection = (pinned || step) && (
+    <div className="gz-inspect" key={id}>
+      <div className="gz-inspect-title">
+        <strong>{id === 'outline' ? '写作方案' : name}</strong>
+        <small>
+          {!step
+            ? '待调度'
+            : live
+              ? '工作中'
+              : step.failure
+                ? '失败'
+                : id === 'web' && step.ended && !step.response?.sources?.length
+                  ? '未取得资料'
+                : step.response?.blockers?.length
+                  ? '退回'
+                  : step.ended
+                    ? '已交稿'
+                    : '已中断'}
+        </small>
+        {versions.length > 1 && (
+          <select
+            aria-label="调用版本"
+            value={step.started}
+            onChange={(e) => {
+              pin(id)
+              setVersion(Number(e.target.value))
+            }}
+          >
+            {versions.map((r, i) => (
+              <option key={i} value={r.started}>
+                V{r.round + 1} · 第{i + 1}次
+              </option>
+            ))}
+          </select>
+        )}
+        {pinned && (
+          <button type="button" onClick={() => fromFlow ? backToFlow() : department ? showLead(true) : select(null)}>
+            {fromFlow ? '返回写作流程' : '返回工作流程'}
+          </button>
+        )}
+      </div>
+      {showBody ? bodyOutline : <small>{duty}</small>}
+      <Exchange foldPlan={Boolean(showBody)} key={step?.started} step={step} task={id} live={live} failure={step?.failure} />
+    </div>
+  )
   const view = (wide) => (
     <>
       <header>
         {department ? <>
-          <button type="button" className="gz-office-back" onClick={()=>{enter(null); showLead(false); station.select(null)}}>
+          <button type="button" className="gz-office-back" onClick={()=>{enter(null); select(null); setHistory(showHistory && !phase)}}>
             <Icon name="chevronLeft" size={15}/>写作团队
           </button>
-          <strong>{department.name}办公室</strong>
+          <strong>{department.name}</strong>
         </> : <strong>写作团队</strong>}
-        <small>{department ? department.members.length + ' 位成员' : '点击负责人进入部门'}</small>
-        <span role="status">{station.busy ? (station.busy==='web'?'网络搜索中':'选题中') : status}</span>
+        <small>{department ? '工作流程' : '点击角色查看工作流程'}</small>
+        <span role="status">{station.busy ? '网络搜索中' : status}</span>
         {running && <button type="button" className="gz-btn is-small" onClick={stop}>停止协作</button>}
         {!current && !department && articles.length > 0 && (
           <select className="gz-btn is-small gz-pick-article" aria-label="选择文章" value="" disabled={locked || !!station.busy}
@@ -228,7 +350,7 @@ export function Editorial({
             {articles.map(article=><option key={article.id} value={article.id}>{article.title || '未命名文章'}</option>)}
           </select>
         )}
-        {!current && <button type="button" className="gz-btn is-primary is-small" disabled={disabled} onClick={start}>新建文章</button>}
+        {!current && <button type="button" className="gz-btn is-primary is-small" disabled={disabled} onClick={()=>startWithSource('未命名文章',brief.trim(),false,pending,picked)}>新建文章</button>}
         {running && working.length > 0 && <Clock key={working[0][0]} start={steps[working[0][0]].started} />}
         <button
           type="button"
@@ -246,50 +368,42 @@ export function Editorial({
           : <Office departments={departments} steps={steps} phase={phase} round={current ? round : null}
               busyRole={station.busy} select={visit} />}
       </div>
-      <div className="gz-studio-side" data-inspecting={Boolean(pinned || phase)}>
+      <div key={agentDetail ? id : "overview"} className="gz-studio-side" data-inspecting={Boolean(pinned || phase)} data-agent-detail={agentDetail} data-tools={Boolean(toolsOpen)}>
         {department && overview ? <DepartmentProfile department={department} steps={steps} phase={phase}
-          busyRole={station.busy} color={scarves[department.id]} select={visit} current={current} start={start} disabled={disabled}/>
+          busyRole={station.busy} color={scarves[department.id]} select={visit}/>
+          : agentDetail ? inspection
           : <>
-        {department && <button className="gz-lead-back" onClick={()=>showLead(true)}>‹ {department.name}负责人</button>}
+        {department && <button className="gz-lead-back" onClick={()=>showLead(true)}>‹ {department.name}工作流程</button>}
         <div className="gz-side-tabs">
           <button type="button" aria-pressed={!!history} onClick={()=>choose(true)}>写作记录</button>
-          <button type="button" aria-pressed={!history && !station.selected} onClick={()=>select(null)}>阿 Q 总编</button>
+          <button type="button" aria-pressed={!history && !station.selected && !toolsOpen} onClick={()=>select(null)}>阿 Q 总编</button>
+          {assistant && current && <button type="button" aria-pressed={toolsOpen} onClick={openTools}>写作助手</button>}
         </div>
         {station.selected ? <SpecialistPanel startWithSource={startWithSource} station={station} locked={locked}
           handoff={current ? text=>{enter('writing'); onDirection([direction,text].filter(Boolean).join('\n\n')); select(team.findIndex(([key])=>key==='draft')); toast('已加入写作要求')} : null}/>
-        : history ? <Activity articles={articles} current={current} session={session} locked={locked || !!station.busy}
-          onOpen={key=>{ setHistory(false); if (key!==current) inspect(key) }} /> : !current ? <>
+        : history ? <>
+          {!running && !saving && topicPicker}
+          <Activity articles={articles} current={current} session={session} locked={locked || !!station.busy}
+          onOpen={key=>{ setHistory(false); if (key!==current) inspect(key) }} /></> : toolsOpen && assistant ? assistant : !current ? <>
+          {topicPicker}
           <label className="gz-brief-input">交给阿 Q
-            <textarea rows={4} placeholder="告诉我这篇文章想写什么…" value={brief} onChange={e=>setBrief(e.target.value)}/>
+            <textarea rows={4} placeholder={picked ? "已带入热点，可补充写作要求或直接成文。" : "告诉我这篇文章想写什么…"} value={brief} onChange={e=>setBrief(e.target.value)}/>
           </label>
+          {attachmentPicker}
           <label className="gz-review-prefs"><input type="checkbox" checked={allowSearch} onChange={e=>setAllowSearch(e.target.checked)}/>允许关键词联网搜索</label>
-          <button className="gz-btn is-primary" disabled={disabled || !brief.trim()} onClick={()=>startWithSource('未命名文章',brief.trim(),true)}>新建稿件并交给阿 Q</button>
+          <button className="gz-btn is-primary" disabled={disabled || (!picked && !brief.trim() && !pending.some(row=>row.text))} onClick={()=>startWithSource('未命名文章',brief.trim(),true,pending,picked)}>新建稿件并交给阿 Q</button>
         </> : <>
-        {!pinned && (phase || dispatch) && <div className="gz-chief-note" aria-live="polite">
-          <strong>阿 Q · {status}</strong>
-          {session.direction && <details><summary>本轮要求</summary><p>{session.direction}</p></details>}
-          {dispatch && <>
-            <p>{dispatch.reason}</p>
-            <small>{route.join(' → ')}</small>
-            <details><summary>查看派工和交稿记录</summary>
-              {Object.entries(steps).sort((a,b)=>a[1].started-b[1].started).map(([key,row])=>{
-                const i = team.findIndex(([task])=>task===key)
-                return i<0 ? null : <button type="button" key={key} onClick={()=>select(i)}>
-                  {team[i][1]} · {row.failure?'中断':row.ended?'完成':running?'进行中':'暂停'}
-                </button>
-              })}
-            </details>
-          </>}
-          {steps.web?.ended && !steps.web.response?.sources?.length && <p>{steps.web.response?.warning || '搜索未取得材料'}。本轮不引用搜索结果。</p>}
-          {steps.decision?.ended && <p>第 {steps.decision.round+1} 版 · {steps.decision.response.reason}</p>}
-          {phase==='done' && !incomplete && <p>已交稿《{articles.find(a=>a.id===current)?.title}》，可在正文排版中查看。</p>}
-        </div>}
+        {phase && <WritingFlow session={session} status={status} departments={departments} open={openStep}/>}
         {!running && !saving && configure && (
+          <details className="gz-next-run" open={!phase}>
+            <summary>{phase ? '下一轮写作设置' : '写作要求与设置'}</summary>
           <div className="gz-pipeline-controls">
+            {topicPicker}
             <label className="gz-brief-input">{phase ? '下一轮要求' : '交给阿 Q'}
               <textarea rows={3} value={direction} onChange={event => onDirection(event.target.value)}
-                placeholder="告诉我主题、想法和要保留的写法，我来安排团队。" />
+                placeholder={topic ? "已带入热点，可补充写作要求或直接成文。" : "告诉我主题、想法和要保留的写法，我来安排团队。"} />
             </label>
+            {attachmentPicker}
             <div className="gz-modes">
               {Object.entries(modes).map(([key, label]) => (
                 <button
@@ -304,10 +418,10 @@ export function Editorial({
             </div>
             <small>
               {prefs.mode === 'deep'
-                ? '热点选题、证据矩阵、并行双审，最多修订 5 轮'
+                ? '深入研究证据与反例，先定方案再成文，定稿时比较 15 个标题'
                 : prefs.mode === 'standard'
-                  ? '事实与风格并审，读者盲审，最多修订 2 轮'
-                  : '审稿后按需修订，再定标题、质检和盲审'}
+                  ? '按需研究，先定方案再成文，风格审校后定稿和盲审'
+                  : '先定方案再成文，风格审校、定稿与盲审'}
             </small>
             <div className="gz-review-prefs">
               <label>
@@ -323,6 +437,15 @@ export function Editorial({
                 允许关键词联网搜索
               </label>
             </div>
+            {onDnaChange && (
+              <label className="gz-dna-pick">
+                <span><Icon name="dna" size={14} />写作 DNA</span>
+                <select value={dnaId ?? ''} onChange={event => onDnaChange(event.target.value || null)} disabled={running || saving} aria-label="写作 DNA">
+                  <option value="">跟随当前 DNA</option>
+                  {dnAs.map(row => <option key={row.id} value={row.id}>{styleText(row.name)}</option>)}
+                </select>
+              </label>
+            )}
             <small>{styleName ? `按风格档案「${styleName}」校验写作风格` : '暂无可用风格档案，按通用标准审稿'}</small>
             {prefs.mode !== 'quick' && direction?.includes('https://') && <small>会尝试读取支持的公开文档链接。</small>}
             {phase && (
@@ -331,61 +454,26 @@ export function Editorial({
               </small>
             )}
           </div>
+          </details>
         )}
-        {(pinned || step) && <div className="gz-inspect" key={id}>
-          <div className="gz-inspect-title">
-            <strong>{name}</strong>
-            <small>
-              {!step
-                ? '待调度'
-                : live
-                  ? '工作中'
-                  : step.failure
-                    ? '失败'
-                    : step.response?.blockers?.length
-                      ? '退回'
-                      : step.ended
-                        ? '已交稿'
-                        : '已中断'}
-            </small>
-            {versions.length > 1 && (
-              <select
-                aria-label="调用版本"
-                value={step.started}
-                onChange={(e) => {
-                  pin(id)
-                  setVersion(Number(e.target.value))
-                }}
-              >
-                {versions.map((r, i) => (
-                  <option key={i} value={r.started}>
-                    V{r.round + 1} · 第{i + 1}次
-                  </option>
-                ))}
-              </select>
-            )}
-            {pinned && (
-              <button type="button" onClick={() => select(null)}>
-                跟随进度
-              </button>
-            )}
-          </div>
-          <small>{duty}</small>
-          {id==='hunter' && <button className="gz-action" onClick={()=>station.select('hunter')}>搜集新选题</button>}
-          <Exchange key={step?.started} step={step} task={id} live={live} failure={step?.failure} />
-        </div>}
         {(phase === 'done' || session.checkpoint === 'save') &&
-          ['fact', 'code', 'gate'].some(key => steps[key]?.round === round && steps[key]?.response?.blockers?.length > 0) && (
+          ['code', 'gate'].some(key => steps[key]?.round === round && steps[key]?.response?.blockers?.length > 0) && (
             <p className="gz-confirm-note">本轮仍有待核对项，可点相应角色查看，发布前请核对。</p>
           )}
+        {phase === 'paused' && session.checkpoint==='outline' && (
+          <div className="gz-author-choice gz-plan-confirm">
+            <strong>待确认的写作方案</strong>
+            <div className="gz-plan-preview">{steps.outline?.text}</div>
+          </div>
+        )}
         {phase === 'paused' && (
           <p className="gz-confirm-note">
             {session.checkpoint === 'save'
               ? session.finishOnly ? '请确认新标题和摘要，正文保持不变。' : '请确认选定标题与摘要，写入前可点主笔或修订查看全文。'
               : session.checkpoint === 'hypothesis'
-                ? '确认选题假设后继续派工。'
+                ? '继续按原稿要求研究。'
                 : session.checkpoint === 'outline'
-                  ? '确认结构后开始撰写。'
+                  ? '确认写作方案后开始撰写。'
                   : '请查看本轮审核意见，确认后继续。'}
           </p>
         )}
@@ -399,7 +487,7 @@ export function Editorial({
             <small>{canResume ? '继续定稿会生成标题和摘要。仅写入正文会跳过后续步骤。' : '原稿或风格档案已变化，可复制上方正文，不能直接覆盖。'}</small>
           </div>
         )}
-        {error && phase !== 'blocked' && (
+        {error && phase !== 'blocked' && !Object.values(steps).some(row=>row.failure===error) && (
           <div className="gz-alert" role="alert">
             <TraceError message={error} />
           </div>
@@ -452,7 +540,7 @@ export function Editorial({
               </button>
             </>
           )}
-          <small>点角色看交稿，点阿 Q 查看调度。{!phase && '成稿将替换原文，可撤销。'}</small>
+          {!phase && <small>成稿将替换原文，可撤销。</small>}
         </footer>
         </>}
         </>}

@@ -14,6 +14,7 @@ const {
   prioritize,
   fetchHotlist,
   readBoard,
+  directionTerms,
 } = await import('../src/sources.js')
 
 const weiboBody = JSON.stringify({
@@ -26,7 +27,7 @@ test('内置源：id 唯一、都有 url 和读取规则', () => {
   assert.equal(new Set(ids).size, ids.length)
   for (const row of SOURCE_PRESETS) {
     assert.match(row.url, /^https:\/\//, `${row.id} 必须走 https`)
-    assert.ok(row.name && row.name.length <= 8)
+    assert.ok(row.name && row.name.length <= 24)
     assert.ok(['json', 'html'].includes(row.format))
     assert.ok(row.path || row.pattern, `${row.id} 要能读出条目`)
   }
@@ -245,7 +246,8 @@ test('fetchHotlist 带上 limit 和方向词：先截断再排先后', async () 
 })
 
 test('内置榜里不留要登录的源：微博 403、知乎 401、B 站风控，全部拿掉', () => {
-  assert.deepEqual(PRESET_IDS, ['baidu', 'toutiao', 'douyin', 'ithome', 'sspai', 'douban', 'juejin'])
+  assert.deepEqual(SOURCE_PRESETS.filter(r=>r.transport!=='search').map(r=>r.id), ['baidu', 'toutiao', 'douyin', 'ithome', 'sspai', 'douban', 'juejin'])
+  assert.equal(SOURCE_PRESETS.filter(r=>r.transport==='search').length,13)
   for (const dead of ['weibo', 'zhihu', 'bilibili']) {
     assert.ok(!PRESET_IDS.includes(dead), `${dead} 不该再出现在内置榜里`)
   }
@@ -315,4 +317,14 @@ test('自定义分榜可区分空数据与请求失败', async () => {
   const settings = { custom: [{ id: 'custom_test', name: '测试榜', format: 'text', url: 'https://example.org/test' }] }
   assert.equal((await readBoard(settings, 'custom_test', async () => '')).total, 0)
   await assert.rejects(readBoard(settings, 'custom_test', async () => { throw new Error('HTTP 503') }), /HTTP 503/)
+})
+
+test('方向的关注词：填了就排在前面，和方向自带词合并；自定义只认自己填的', () => {
+  assert.deepEqual(directionTerms('ai', 'Claude Code、Agent'), ['Claude Code', 'Agent', 'AI', '大模型', '人工智能'])
+  assert.deepEqual(directionTerms('ai', ''), ['AI', '大模型', '人工智能'])
+  assert.deepEqual(directionTerms('general', '咖啡'), ['咖啡'])
+  assert.deepEqual(directionTerms('custom', '咖啡、露营'), ['咖啡', '露营'])
+  assert.deepEqual(directionTerms('custom', ''), [])
+  // 最多六个词
+  assert.equal(directionTerms('ai', 'a,b,c,d,e,f,g').length, 6)
 })

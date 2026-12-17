@@ -2,12 +2,12 @@ import { participation } from './activity.js'
 export const modes = { quick: '快速', standard: '标准', deep: '深度' }
 export const roles = {
   web: ['网络搜索','按总编给出的公开关键词检索资料'],
-  hunter: ['选题', '查看热点与已发标题，提出待验证的判断'],
-  research: ['研究', '整理证据、反例和资料缺口'],
-  outline: ['策划', '锁定论点与结构'],
+  hunter: ['选题（历史记录）', '旧版选题交稿'],
+  research: ['研究员', '整理证据、反例和资料缺口'],
+  outline: ['写作方案', '确定方向、核心判断、暂定标题、摘要和章节结构'],
   draft: ['主笔', '根据风格档案完成初稿'],
   review: ['审稿', '检查论据、行文和材料缺口'],
-  fact: ['核实', '逐条核对证据，标出阻断问题'],
+  fact: ['事实顾问', '独立提示成稿中的事实风险，由作者决定是否采纳'],
   voice: ['风格', '校验语气、节奏和结构，优先对照所选风格档案'],
   code: ['技术', '静态审读 Go 示例与文中结论'],
   revise: ['修订', '依据退回意见修改，交回复审'],
@@ -18,10 +18,9 @@ export const roles = {
 
 export function teamFor(mode, steps = {}) {
   const list =
-    mode === 'quick'
-      ? ['outline', 'draft', 'review', 'revise', 'finalize', 'gate', 'reader']
+    mode === 'quick' && steps.review && !steps.voice
+      ? ['outline', 'draft', 'review', 'revise', 'finalize', 'gate', 'reader','fact']
       : [
-          ...(mode === 'deep' ? ['hunter', 'research'] : steps.research ? ['research'] : []),
           'outline',
           'draft',
           ...(steps.code || /\x60{3}go\s/i.test(steps.draft?.text || '') ? ['code'] : []),
@@ -32,7 +31,9 @@ export function teamFor(mode, steps = {}) {
           'gate',
           'reader',
         ]
-  for (const key of ['research','web','hunter']) {
+  list.unshift('research')
+  // 保留旧稿中的选题交稿，新的任务不再调度该角色。
+  for (const key of ['web','hunter']) {
     if (steps[key] && !list.includes(key)) list.unshift(key)
   }
   return list.map((key) => [key, ...roles[key]])
@@ -56,6 +57,7 @@ export function releaseCheck(draft, title, digest) {
   if (/Core_Thesis|Key_Claims|Working_Hypothesis|Scope_Out|Evidence_Map|待补充|\[待填/.test(draft))
     blockers.push('清除内部流程词或待填标记')
   const prose = draft.replace(/^\x60{3}[^\n]*\n[\s\S]*?^\x60{3}/gm, '')
+  if (/[（(]\s*(?:S\d+|推断)\s*[）)]/.test(prose)) blockers.push('删除正文里的资料编号或推断标注')
   if (/^#\s/m.test(prose)) blockers.push('删除正文中的一级标题')
   if (/^##\s*(开头|主体|结尾|总结|一、|二、|三、)/m.test(draft)) blockers.push('把大纲式小标题改成具体判断')
   if ((draft.match(/^\s*\x60{3}/gm) ?? []).length % 2) blockers.push('闭合 Markdown 代码块')
@@ -94,4 +96,11 @@ export function restartFinalization(session, revision) {
   for (const key of ['finalize', 'gate', 'reader']) delete steps[key]
   return { ...session, activity:participation(session), steps, revision, finishOnly: true, keepRound: session.round ?? 0,
     approved: [], checkpoint: null, error: null }
+}
+
+// 排版暂时留空，保留原文供写手参考，避免把空字符串自动保存到文章库。
+export function awaitingRewrite(session, revision, body) {
+  if (!body.trim() || !session.planFirst || session.finishOnly) return false
+  if (session.phase === 'running' || session.phase === 'saving') return true
+  return session.revision === revision && ['error','stopped','paused','blocked'].includes(session.phase)
 }

@@ -1,24 +1,20 @@
+import { writingAttachments } from '../shared/attachments.js'
 import { releaseCheck } from './pipeline.js'
 
 const valid = (value) => typeof value === 'string' && value.trim()
 const strings = (rows) => Array.isArray(rows) && rows.every(valid)
-// 包括旧版本检查点，风格和盲读只能建议，不单独触发改稿。
+// 包括旧版本检查点，事实、风格和盲读只能建议，不单独触发改稿。
 function reviewData(task, data) {
-  if (!['voice', 'reader'].includes(task) || !strings(data?.blockers) || !strings(data?.edits)) return data
+  if (!['fact', 'voice', 'reader'].includes(task) || !strings(data?.blockers) || !strings(data?.edits)) return data
   return { ...data, edits: [...data.blockers, ...data.edits], blockers: [] }
 }
 
 function pick(rows, index, limit) {
-  if (
-    !strings(rows) ||
-    rows.length < 2 ||
-    !Number.isInteger(index) ||
-    !rows[index] ||
-    rows[index].trim().length > limit
-  ) {
+  if (!strings(rows) || !rows.length || !rows.some(row => row.trim())) {
     throw new Error('AI 未选出有效的标题或摘要')
   }
-  return rows[index].trim()
+  const at = Number.isInteger(index) && index >= 0 && index < rows.length && rows[index]?.trim() ? index : 0
+  return rows[at].trim().slice(0, limit)
 }
 
 function describe(task, result) {
@@ -34,7 +30,10 @@ function describe(task, result) {
     )
       throw Error('策划缺少可用章节')
     return [
-      row.thesis,
+      row.direction && '写作方向 · ' + row.direction,
+      row.thesis && '核心判断 · ' + row.thesis,
+      row.titles?.[0] && '暂定标题 · ' + row.titles[0],
+      row.digest && '暂定摘要 · ' + row.digest,
       row.opening,
       ...row.structure.map((r) => [r.heading, ...(r.points ?? [])].join('\n')),
       row.ending,
@@ -42,7 +41,6 @@ function describe(task, result) {
       .filter(Boolean)
       .join('\n')
   }
-  if (task === 'hunter') return [row.topic, row.hypothesis, row.difference, ...row.questions].join('\n')
   if (task === 'research')
     return [
       row.thesis,
@@ -78,12 +76,14 @@ export async function compose(article, direction, request, progress, config = {}
   async function run(task, extra = {}, local) {
     signal?.throwIfAborted()
     const prev = resume[task]
-    const cached = [...(prev?.versions ?? []), prev].find((s) => s?.ended && s.round === round)
+    const cached = task !== 'fact' && [...(prev?.versions ?? []), prev].find((s) => s?.ended && s.round === round)
     if (cached)
       return { data: reviewData(task, cached.response), text: cached.text, model: cached.model, materials: cached.materials }
     const input =
       task === 'reader'
         ? { 标题: extra.title, 正文: extra.draft }
+        : task === 'fact'
+          ? { 最终标题:extra.title, 最终摘要:extra.digest, 待核稿:extra.draft, 原稿:extra.originalBody, 证据:extra.evidence }
         : task === 'gate'
           ? { 待检稿件: extra }
           : {
@@ -98,7 +98,7 @@ export async function compose(article, direction, request, progress, config = {}
               审稿意见: extra.review,
               上轮意见: extra.previous,
             }
-    progress({ task, started: Date.now(), input, round })
+    progress({ task, started: Date.now(), input, round, ...(task==='fact' && {advisory:true}) })
     let result
     try {
       result = local
@@ -107,6 +107,7 @@ export async function compose(article, direction, request, progress, config = {}
             articleId: id,
             task,
             automatic: true,
+            ...writingAttachments(task, config.attachments),
             ...(task === 'reader' ? {} : { direction, mode }),
             ...extra,
           })
@@ -116,16 +117,22 @@ export async function compose(article, direction, request, progress, config = {}
         const order = result.data
         const query = config.allowSearch ? order.query : ''
         result.data = {
-          ...order, query, hunt:mode==='deep' || order.hunt,
+          ...order, query,
           research:Boolean(mode==='deep' || order.research || query ||
             (mode==='standard' && /https:\/\//i.test(article.body+' '+direction))),
         }
       }
       const { attempts, instructions, dna, model, data, raw, text, materials } = result
-      progress({ task, attempts, instructions, dna, model, materials, response: data ?? text ?? raw })
-      if (result.engine !== 'model' && !(task==='web' && result.engine==='search')) throw Error(result.warning || '未获得 AI 结果')
+      const styleTrace = local || task === 'web' ? {kind:'independent'} : result.styleTrace
+      progress({ task, attempts, instructions, dna, styleTrace, model, materials, response: data ?? text ?? raw })
+      if (result.engine !== 'model' && !(task==='web' && result.engine==='search') && !(task==='outline' && result.fallback)) throw Error(result.warning || '未获得 AI 结果')
+      if (task==='outline' && extra.planFirst &&
+          (!valid(data?.direction) || !valid(data?.thesis) || !valid(data?.titles?.[0]) || !valid(data?.digest)))
+        throw Error(data?.structure && !Object.hasOwn(data,'direction') && !Object.hasOwn(data,'digest')
+          ? '写作服务返回了旧版方案格式。请完全退出并重新打开 DeepSeek Harness，再从中断处继续。'
+          : '写作方案缺少方向、主旨、暂定标题或摘要，请重新生成方案')
       const delivery = describe(task, result)
-      progress({ task, text: delivery, ended: Date.now(), response: result.data ?? text })
+      progress({ task, text: delivery, ended: Date.now(), response: result.data ?? text, ...(result.warning ? { warning: result.warning } : {}) })
       return result
     } catch (err) {
       if (!signal?.aborted) progress({ task, failure: err.message, attempts: result?.attempts })
@@ -154,89 +161,101 @@ export async function compose(article, direction, request, progress, config = {}
     plan = { data: resume.outline.response, model: resume.outline.model }
   } else {
     const chief = config.leader ? (await run('chief',{allowSearch:!!config.allowSearch})).data : null
-    const hunt = chief ? chief.hunt : mode === 'deep'
     const query = config.allowSearch && chief?.query
-    const investigate = chief ? chief.research : mode === 'deep' ||
+    // 选题带着参考原文节选时，即使快速/标准模式也先做研究：有了能引用的事实，
+    // 方案和正文才不至于只能把「我只看到标题」反复说一遍。没有节选则不多跑这一步。
+    const hasExcerpt = (article.topic?.references ?? []).some(row => row?.snippet)
+    const investigate = chief ? chief.research || hasExcerpt : mode === 'deep' || hasExcerpt ||
       (mode === 'standard' && /https:\/\//i.test(article.body + ' ' + direction))
     if (chief) context = { 总编派工:chief.brief }
-    if (hunt) {
-      const hunter = await run('hunter')
-      context = {...context, 方向假设:hunter.data}
-      pause('hypothesis')
-    }
     if (investigate) {
       const web = query ? (await run('web',{query,allowSearch:true})).data : null
       const study = await run('research', {
-        brief:context?.方向假设 ?? chief?.brief ?? article.title,
+        brief:direction || article.title,
         ...(web ? {sources:web.sources,searchWarning:web.warning || (!web.sources.length ? '没有检索到资料' : undefined)} : {}),
       })
       context = {...context, 证据矩阵:study.data, 资料:study.materials}
     }
-    plan = await run('outline', { context })
+    plan = await run('outline', { context, planFirst:!!config.leader })
     pause('outline')
     draft = (await run('draft', { outline: plan.data, context })).text
   }
-  const outline = plan?.data
+  const outline = plan?.data ?? resume.outline?.response
   const decide = async review => {
     const result = await run('decision',{draft,brief:context?.总编派工,review})
     return {summary:result.data.reason, edits:result.data.edits}
   }
-  let previous, final
+  let final
   // 所有定稿入口共用同一顺序，质检在本地完成，也要留下可查看的记录。
   const finish = async (allowRevision = false) => {
-    final = await run('finalize', { draft })
+    final = await run('finalize', { draft, outline })
     const { titles, options, titleIndex, digestIndex } = final.data
     const title = pick(titles, titleIndex, 64)
     const digest = pick(options, digestIndex, 120)
     const gate = await run('gate', { title, digest, draft }, () => releaseCheck(draft, title, digest))
     if (allowRevision && gate.data.blockers.length) return gate.data
-    await run('reader', { title, draft })
+    try {
+      await run('reader', { title, draft })
+    } catch (error) {
+      // 盲读是建议性检查，失败只留在该节点，不挡住保存。
+      if (signal?.aborted) throw error
+    }
     return null
   }
-  if (keep || mode === 'quick') {
+  if (keep || (mode === 'quick' && !config.leader)) {
     if (!keep) {
       const review = await run('review', { outline, draft })
-      const instructions = config.leader ? await decide(review.data) : review.data
+      const instructions = review.data
       pause('review')
-      if (!config.leader || instructions.edits.length)
-        draft = (await run('revise', { outline, draft, review: instructions, context })).text
+      draft = (await run('revise', { outline, draft, review: instructions, context })).text
     }
     await finish()
   } else {
-    const limit = mode === 'deep' ? 5 : 2
+    // 从已有修订稿恢复，避免旧版多轮审稿记录回退到初稿。
+    if (resume.revise?.ended && resume.revise.round > 0) {
+      draft = resume.revise.text
+      round = resume.revise.round
+    }
     for (;;) {
-      const reports = {}
-      const reviewers = ['fact', 'voice']
-      if (/^\x60{3}go\s/im.test(draft)) reviewers.push('code')
-      const results = await Promise.allSettled(
-        reviewers.map(async (task) => {
-          const extra = task === 'fact' ? { evidence: context, previous: previous?.fact } : {}
-          reports[task] = (await run(task, { draft, ...extra })).data
-        }),
-      )
-      const failure = results.find((r) => r.status === 'rejected')
-      if (failure) throw failure.reason
-      const limitReached = round >= limit
-      const actionable = [reports.fact,reports.code].some(r=>r && (r.blockers.length || r.edits.length))
-      const decision = config.leader && actionable && !limitReached ? await decide(reports) : null
-      pause('audit' + round)
-      const needsRevision = decision ? decision.edits.length > 0 :
-        Object.values(reports).some(r => r.blockers.length) ||
-        (round === 0 && (reports.fact.edits.length || reports.code?.edits.length))
-      if (limitReached || !needsRevision) {
-        const failedGate = await finish(!limitReached)
-        if (!failedGate) break
-        reports.gate = failedGate
+      const reviewers = ['voice']
+      if (/^`{3}go\s/im.test(draft)) reviewers.push('code')
+      const results = await Promise.allSettled(reviewers.map(task=>run(task,{draft})))
+      signal?.throwIfAborted()
+      const code = results[1]
+      if (code?.status === 'rejected') throw code.reason
+      const technical = code?.value.data
+      // 只有明确的技术错误或本地格式检查能自动派修，最多一次。
+      const decision = !round && technical?.blockers.length && config.leader
+        ? await decide({code:technical}) : null
+      pause(mode==='quick' ? 'review' : 'audit'+round)
+      let review = decision?.edits.length ? decision : null
+      if (!review) {
+        const gate = await finish(round === 0)
+        if (!gate) break
+        review = { gate }
       }
-      previous = reports
       round++
-      const review = decision ? (reports.gate ? {gate:reports.gate} : decision) : reports
       draft = (await run('revise', { outline, draft, review, context })).text
     }
   }
   const { titles, options, titleIndex, digestIndex } = final.data
   pause('save')
   const patch = { title: pick(titles, titleIndex, 64), digest: pick(options, digestIndex, 120), ...(config.finishOnly ? {} : { body: draft }) }
+  if (config.leader) {
+    const study = resume.research
+    const evidence = context?.证据矩阵 ? {证据矩阵:context.证据矩阵, 资料:context.资料}
+      : study?.ended ? {证据矩阵:study.response, 资料:study.materials} : undefined
+    // 工作台在保存成功后才启动独立顾问。失败只留在该节点，不影响成稿。
+    const advise = async () => {
+      try {
+        await run('fact', { title:patch.title, digest:patch.digest, draft, originalBody:article.body, evidence })
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+    }
+    if (config.afterSave) config.afterSave(advise)
+    else await advise()
+  }
   const assist = (task, data, model = final.model) => ({
     type: 'article.assist',
     id,

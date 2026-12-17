@@ -25,7 +25,7 @@ test('按参与日筛选角色，保留重写前及重试的活动，按稿件�
   assert.equal(activity['2026-12-15'],undefined)
 })
 
-test('空白稿和排期不占用写作日，同日多次正文修改只记一次', () => {
+test('空白稿不占用写作日，同日多次正文修改只记一次', () => {
   const article = makeArticle({title:'稿件'}, {},stamp(10))
   const articles = [article]
   const rows = () => activityRows(articles,new Map(),'',null)
@@ -33,7 +33,6 @@ test('空白稿和排期不占用写作日，同日多次正文修改只记一�
   for (const day of [11,11,13]) {
     applyOps({articles},[{type:'article.update',id:article.id,patch:{body:article.body+'字'}}],stamp(day))
   }
-  applyOps({articles},[{type:'article.schedule',id:article.id}],stamp(15))
   assert.deepEqual(rows()[0].dates,['2026-12-11','2026-12-13'])
   assert.equal(article.writingTimes.length,2)
 })

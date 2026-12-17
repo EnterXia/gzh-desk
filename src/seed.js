@@ -1,6 +1,7 @@
 // 第一次打开工作台时的示例数据。它不是运营指标，只是把「选题 → 写作 → 风格档案 → 发布」
 // 这条路径铺开，让用户一进来就能看到每个位置长什么样。所有示例都可以一键清空。
 import { analyzeArticle, aggregateAnalyses, buildLocalLayers, localWritingLayer, qualityOf, statsForClient } from './dna-stats.js'
+import { writingTopic } from '../shared/writing-topic.js'
 
 export const DEMO_DNA_ID = 'dna_demo'
 
@@ -222,7 +223,6 @@ export function buildSeed(nowDate = new Date()) {
     cover: null,
     images: [],
     metrics: row.metrics ?? null,
-    scheduledAt: null,
     publishedAt: row.publishedAt ?? null,
     createdAt: row.updatedAt ?? createdAt,
     updatedAt: row.updatedAt ?? createdAt,
@@ -320,6 +320,20 @@ export function migrateState(state) {
     article.tags = Array.isArray(article.tags) ? article.tags : []
     article.images = Array.isArray(article.images) ? article.images : []
     article.author = article.author ?? next.profile.name
+    // 排期功能已移除：旧数据里的「已排期」退回为待发布。
+    if (article.status === 'scheduled') article.status = 'ready'
+    delete article.scheduledAt
+    if (!article.topic && !article.topicDetached) {
+      // 旧版宿主不认 idea.begin 时会退回“加选题→建稿”，topic 在那次写入里丢失。
+      // 同一选题与稿件在很短时间内同标题创建，可以安全地把这段热点资料补回来。
+      const created = Date.parse(article.createdAt || '')
+      const idea = next.ideas.find(row => row.title === article.title &&
+        Math.abs(Date.parse(row.createdAt || '') - created) <= 10 * 60 * 1000)
+      if (idea) {
+        const topic = writingTopic(idea)
+        if (topic) article.topic = topic
+      }
+    }
   }
   for (const dna of next.dnAs) {
     dna.sources = Array.isArray(dna.sources) ? dna.sources : []

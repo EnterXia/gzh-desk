@@ -345,11 +345,9 @@ export function SettingsPage() {
                 ))}
               </div>
             </Field>
-            {normalizeDirection(discovery.direction) === 'custom' ? (
-              <Field label="自定义方向的关注词" hint="用逗号或顿号隔开，最多 6 个。不填就退回综合热榜。">
-                <input value={discovery.keywords ?? ''} onChange={event => setDiscovery(row => ({ ...row, keywords: event.target.value }))} placeholder="咖啡、露营、宠物" maxLength={400} />
-              </Field>
-            ) : null}
+            <Field label="关注词（可选）" hint="用逗号或顿号隔开，最多 6 个。填了就围绕这些词扩展检索（选题页也能填）；自定义方向全靠它，不填退回综合热榜。">
+              <input value={discovery.keywords ?? ''} onChange={event => setDiscovery(row => ({ ...row, keywords: event.target.value }))} placeholder="咖啡、露营、宠物" maxLength={400} />
+            </Field>
             <Field label="热源" hint="多源聚合：每个榜各取前几名，轮着排，同一条在几个榜上都挂着的只留一次。">
               <SourcePicker
                 value={discovery.sources}
@@ -436,7 +434,7 @@ export function SettingsPage() {
             )}
             <div className="gz-note-block">
               <Icon name="layers" size={16} />
-              <div><b>本地数据位置</b><p><code>~/.dsh/gzh-desk/state.json</code> 保存选题、文章、风格档案和排期；<code>corpus/</code> 保存语料副本；<code>exports/</code> 保存导出结果。没有云端同步。</p></div>
+              <div><b>本地数据位置</b><p><code>~/.dsh/gzh-desk/state.json</code> 保存选题、文章和风格档案；<code>corpus/</code> 保存语料副本；<code>exports/</code> 保存导出结果。没有云端同步。</p></div>
             </div>
           </Section>
 

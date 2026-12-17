@@ -9,7 +9,6 @@ const P = {
   articles: 'M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h6M9 9h2',
   write: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
   dna: 'M7 3c0 6 10 6 10 12M17 3c0 6-10 6-10 12M7 21c0-2 1-3 2-4M17 21c0-2-1-3-2-4M8 7h8M8 13h8M10 18h4',
-  schedule: 'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4M8 14h2M14 14h2M8 18h2M14 18h2',
   settings: 'M4 7h10M18 7h2M4 12h2M10 12h10M4 17h8M16 17h4M14 5v4M8 10v4M14 15v4',
   plus: 'M12 5v14M5 12h14',
   search: 'M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15ZM16 16l5 5',
@@ -50,7 +49,6 @@ const P = {
   alert: 'M12 3 2 21h20zM12 9v5M12 18h.01',
   info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 11v6M12 7h.01',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21c0-4 4-7 8-7s8 3 8 7',
-  calendarPlus: 'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4M12 13v6M9 16h6',
   sparkles: 'M12 3l1.4 4.6L18 9l-4.6 1.4L12 15l-1.4-4.6L6 9l4.6-1.4zM18 15l.7 2.3L21 18l-2.3.7L18 21l-.7-2.3L15 18l2.3-.7z',
 }
 
@@ -77,7 +75,10 @@ export function Modal({ title, subtitle, onClose, children, footer, width = 520,
   React.useEffect(() => {
     const el = ref.current
     if (!el) return undefined
-    if (!el.open) el.showModal()
+    if (!el.open) {
+      if (el.isConnected) el.showModal()
+      else el.open = true
+    }
     return () => {
       if (el.open) el.close()
     }

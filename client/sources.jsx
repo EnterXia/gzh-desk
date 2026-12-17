@@ -171,12 +171,18 @@ export function SourcePicker({ value, onChange, busy = false }) {
     <div className="gz-src">
       <div className="gz-src-head">
         <div>
-          <b>内置榜</b>
+          <b>内置信息源</b>
           <small>点一下开关。关掉的这一轮就不抓，不会拖慢扫描。</small>
         </div>
         <span className="gz-src-count">{presets.filter(row => row.enabled).length} / {presets.length}</span>
       </div>
-      <PresetGrid presets={presets} onToggle={toggle} busy={busy} />
+      <PresetGrid presets={presets.filter(r=>r.transport!=='search')} onToggle={toggle} busy={busy} />
+      <div className="gz-src-section-head">
+        <h3>专业与行业信息源</h3>
+        <button type="button" className="gz-linkbtn" disabled={busy} onClick={()=>onChange({...sources,enabled:{...sources.enabled,...Object.fromEntries(presets.filter(r=>r.transport==='search').map(r=>[r.id,true]))}})}>启用专业源</button>
+      </div>
+      <p className="gz-muted">使用宿主搜索检索指定站点，结果可试读。开关同时控制榜单浏览和智能推荐取材。</p>
+      <PresetGrid presets={presets.filter(r=>r.transport==='search')} onToggle={toggle} busy={busy} />
       <div className="gz-src-row">
         {presets.filter(row => row.enabled).map(row => (
           <div key={row.id} className="gz-src-line">

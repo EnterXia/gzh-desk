@@ -1,3 +1,7 @@
+import { professionalSources } from './professional-sources.js'
+import { searchSource } from './source-search.js'
+import { publicationDate } from '../shared/publication.js'
+
 // 热点源：从「今天榜上有什么」这一步开始就可插拔。
 // 一个源就是一条声明——抓哪个地址、按什么格式读、标题在哪个字段——不是一段要执行的脚本，
 // 所以用户可以自己加源，而不用把任意代码塞进工作台。
@@ -6,7 +10,7 @@
 //   1. 内置源只是默认值，不是唯一路径；关掉、加自己的都行。
 //   2. 多源聚合：轮着取各源的第 1 名，去重后截断，不让单个榜把前面塞满。
 //   3. 抓取失败只影响那一个源，报告里写清楚哪个挂了、为什么。
-import { directionOf, normalizeDirection } from './directions.js'
+import { directionOf, normalizeDirection, splitTerms } from './directions.js'
 
 export const TITLE_LIMIT = 60
 export const HEAT_LIMIT = 16
@@ -98,6 +102,8 @@ export const SOURCE_PRESETS = [
     enabled: false,
   },
 ]
+
+SOURCE_PRESETS.push(...professionalSources)
 
 export const PRESET_IDS = SOURCE_PRESETS.map(row => row.id)
 
@@ -237,10 +243,15 @@ function parseJson(body, spec) {
   if (!Array.isArray(list) || !list.length) return []
   return list.map(item => {
     const title = firstField(item, titles)
+    const publishedAt = publicationDate(item?.publishedAt ?? item?.published_at ?? item?.publish_time ??
+      item?.publishTime ?? item?.pubDate ?? item?.datePublished ?? item?.postdate ??
+      item?.released_at ?? item?.content?.publish_time)
     return {
+      ...(publishedAt && {publishedAt}),
       title,
       heat: flatText(readPath(item, spec.heat), HEAT_LIMIT),
-      link: makeLink(spec, item, title),
+      link: makeLink(spec, item, title) || (/^https?:/.test(item?.url??'')?item.url:''),
+      snippet:flatText(item?.snippet,600),
     }
   })
 }
@@ -291,6 +302,8 @@ export function parseHotItems(body, spec = {}) {
       heat: row.heat,
       link: row.link || '',
       rank: index + 1,
+      ...(row.snippet && {snippet:row.snippet}),
+      ...(row.publishedAt && {publishedAt:row.publishedAt}),
     }))
     .filter(row => row.title)
 }
@@ -392,13 +405,12 @@ export function resolveSources(input) {
   return [...presets, ...value.custom.filter(row => row.enabled !== false)]
 }
 
-/** 这个方向关心的词：方向自带的，或者自定义方向填的关注词。 */
+/** 这个方向关心的词：方向自带的 + 用户填的关注词（关注词排在前面，更容易命中）。 */
 export function directionTerms(directionId, keywords) {
   const direction = directionOf(normalizeDirection(directionId))
-  if (direction.id === 'custom') {
-    return String(keywords ?? '').split(/[,，、\n;；]+/).map(word => word.trim()).filter(Boolean).slice(0, 6)
-  }
-  return direction.terms
+  const words = splitTerms(keywords)
+  if (direction.id === 'custom') return words
+  return [...new Set([...words, ...direction.terms])].slice(0, 6)
 }
 
 /* ── 聚合 ───────────────────────────────────────────────── */
@@ -457,6 +469,10 @@ export function prioritize(items, terms) {
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
 
 /** 默认抓取器：带浏览器 UA（不少榜直接挡爬虫 UA），超时自己兜。 */
+export function sourceFetcher(ctx,fetchText=defaultFetchText) {
+  return (spec,signal,timeoutMs)=>spec.transport==='search' ? searchSource(ctx,spec,signal) : fetchText(spec,signal,timeoutMs)
+}
+
 export async function defaultFetchText(spec, signal, timeoutMs = 8000) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('抓取超时')), timeoutMs)
@@ -480,6 +496,38 @@ export async function defaultFetchText(spec, signal, timeoutMs = 8000) {
   } finally {
     clearTimeout(timer)
     if (signal) signal.removeEventListener?.('abort', relay)
+  }
+}
+
+/** 从网页里取一段纯文本节选，给被选题引用的参考资料补上写作时能用的内容。 */
+export function pageExcerpt(html, limit = 600) {
+  const text = String(html ?? '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h[1-6]|li|tr|blockquote|section)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/\s*\n\s*/g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+  return text.slice(0, limit)
+}
+
+/** 抓一个参考链接的正文节选。抓不到就返回空串：参考文献多一段少一段都不能打断选题。 */
+export async function fetchExcerpt(url, { fetchText = defaultFetchText, signal, timeoutMs = 6000, limit = 600 } = {}) {
+  if (!/^https?:\/\//i.test(String(url ?? ''))) return ''
+  try {
+    return pageExcerpt(await fetchText({ url, format: 'html' }, signal, timeoutMs), limit)
+  } catch {
+    return ''
   }
 }
 
@@ -545,5 +593,6 @@ export async function readBoard(settings, id, fetchText = defaultFetchText) {
     items: rows.slice(0, MAX_LIMIT),
     total: rows.length,
     fetchedAt: new Date().toISOString(),
+    ...(spec.transport==='search' && {notice:'本站搜索结果，按搜索服务顺序展示，不代表原站热度排名。'}),
   }
 }
