@@ -545,7 +545,7 @@ function Editor({ article, inspect, initialBrief, temporary }) {
       </header>
 
       <div className="gz-studio-team" hidden={panel !== 'team'}>
-        <Editorial articles={state.articles} current={article.id} inspect={inspect}
+        <Editorial articles={state.articles} current={article.id} article={article} inspect={inspect}
           bodyOutline={!rewriting && body.trim() ? <BodyOutline body={body} onJump={jump} /> : null}
           showHistory={false} styleName={hasStyle(dna) ? dnaLabel : null} session={session} acceptCurrent={acceptCurrent} start={generateArticle} prefs={prefs} configure={configure}
           dnaId={dnaId} dnAs={dnAs} onDnaChange={next => { setDnaId(next ?? ''); saveNow({ dnaId: next ?? null }).catch(error => toast(error.message, 'error')) }}

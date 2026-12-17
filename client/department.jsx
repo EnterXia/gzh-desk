@@ -3,6 +3,7 @@ import React from 'react'
 import { Whale } from './whale.jsx'
 import { scarves } from './office.jsx'
 import { Icon } from './ui.jsx'
+import { positionFor } from './roaming.jsx'
 import { officeMode, departmentMode } from './departments.js'
 
 const descriptions = {
@@ -48,10 +49,11 @@ export function Island({color, live}) {
   </svg>
 }
 
-export function DepartmentScene({department, steps, phase, busyRole, focus, select, color, overview, openLead}) {
+export function DepartmentScene({slot, department, steps, phase, busyRole, focus, select, color, overview, openLead}) {
   const {members,id,name} = department
   const mode = departmentMode(members,steps,phase,busyRole)
-  return <div className="gz-department" role="group" aria-label={name} key={id} style={{'--lead':color}}>
+  const {x,y}=positionFor(slot)
+  return <div className="gz-department" role="group" aria-label={name} key={id} style={{'--lead':color,transformOrigin:x/640*100+'% '+(y+75)/560*100+'%'}}>
     <button type="button" className="gz-island" aria-label={name+'，查看工作流程'} onClick={openLead} aria-pressed={overview}>
       <strong>{name}</strong>
       <Island color={color} live={mode==='live'}/>

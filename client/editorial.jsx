@@ -154,7 +154,7 @@ function Clock({ start }) {
 }
 
 export function Editorial({
-  articles, current, inspect, showHistory, startWithSource, bodyOutline,
+  articles, current, article, inspect, showHistory, startWithSource, bodyOutline,
   session,
   styleName,
   dnaId,
@@ -218,7 +218,8 @@ export function Editorial({
   const step = versions.find((row) => row.started === version) ?? latest
   const live = (running || step?.advisory) && step && !step.ended && !step.failure && step === latest
   const incomplete = needsFinalization(session)
-  const status = saving
+  const status = !incomplete && phase==='done' && steps.fact?.advisory && !steps.fact.ended && !steps.fact.failure
+    ? '已交稿 · 事实核对中' : saving
     ? '正在保存'
     : running
       ? working.map((r) => r[1]).join(' · ') || '交接中'
@@ -354,10 +355,10 @@ export function Editorial({
         </button>
       </header>
       <div className="gz-studio-floor">
-        {department ? <DepartmentScene department={department} steps={steps} phase={phase}
+        {department ? <DepartmentScene slot={departments.indexOf(department)+1} department={department} steps={steps} phase={phase}
           color={scarves[department.id]} overview={overview} openLead={()=>showLead(true)}
           busyRole={station.busy} select={visit} focus={station.selected ?? (history ? null : id)} />
-          : <Office departments={departments} steps={steps} phase={phase} round={current ? round : null}
+          : <Office departments={departments} session={session} article={article}
               busyRole={station.busy} select={visit} />}
       </div>
       <div key={agentDetail ? id : "overview"} className="gz-studio-side" data-inspecting={Boolean(pinned || phase)} data-agent-detail={agentDetail} data-tools={Boolean(toolsOpen)}>

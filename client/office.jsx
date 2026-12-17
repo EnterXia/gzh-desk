@@ -1,7 +1,8 @@
 import React from 'react'
 import { Whale } from './whale.jsx'
 import { useRoaming, Roamer, positionFor as position } from './roaming.jsx'
-import { departmentMode } from './departments.js'
+import { officeDesks } from './features/writing/office-state.js'
+import { deskTones, WorkTool, Manuscript, Handoff, useHandoffs } from './features/writing/office-motion.jsx'
 
 export const scarves = {
   topics:'#eda62c', study:'#eda62c', advisor:'#009ead', writing:'#397bea', editing:'#0ca799', publishing:'#9165d4',
@@ -12,7 +13,7 @@ export const scarves = {
 const labels = { live: '工作中', done: '已交稿', halt: '已中断', wait: '等待中', return: '待核对' }
 
 // 一套家具共用光源，右上方的窗光在左下方留下投影。
-export function Room({ uid, height }) {
+export function Room({ uid, height, manuscript=false, printing=false }) {
   const paint = key => 'url(#' + uid + key + ')'
   const tones = {
     floor: ['#e4e5e7', '#fafafa', '#f3f4f5'],
@@ -66,7 +67,7 @@ export function Room({ uid, height }) {
     <path fill="#fff" opacity=".48" d="M0 0H193V139H0ZM0 386H193V560H0Z"/>
     <path d="M192 0V138H0M0 386H192V560" fill="none" stroke="#dadde1" strokeWidth="2"/>
     </g>
-    <g transform={`translate(24 ${243+(height-560)/2})`}>
+    {!manuscript && <g transform={`translate(24 ${243+(height-560)/2})`}>
       <rect y="20" width="147" height="87" rx="19" fill="#dfe4e6"/>
       <rect x="-6" y="2" width="112" height="65" rx="15" fill="#233143" opacity=".18" filter={paint('blur')}/>
       <rect width="113" height="56" rx="12" fill={paint('fabric')}/>
@@ -80,7 +81,7 @@ export function Room({ uid, height }) {
       <ellipse cx="65" cy="76" rx="38" ry="16" fill="white"/>
       <path d="M43 69L64 72L61 84L40 81Z" fill="#9bb2cc"/>
       <use href={'#'+uid+'cup'} transform="translate(81 79) scale(.8)"/>
-    </g>
+    </g>}
     <g transform={`translate(23 ${79+(height-560)/6}) scale(1.06)`}>
       <use href={'#'+uid+'counter'}/>
       {[0,1,2,3,4].map(i => <use key={i} href={'#'+uid+'cup'} x={20+(i%3)*16+Math.floor(i/3)*6} y={-14+Math.floor(i/3)*11}/>)}
@@ -99,24 +100,29 @@ export function Room({ uid, height }) {
       <path d="M10-14H69V-4H10Z" fill="#b7bbc2"/>
       <path d="M20-9H58" stroke="#565860" strokeWidth="5"/>
       <path d="M24-9H54L56 0H21Z" fill="white"/>
+      {printing && <g className="gz-printed-proof">
+        <path d="M24-9H54L60 19H18Z" fill="#fff" stroke="#cdd6df"/>
+        <path d="M28-2h21M27 2h25m-26 4h20" stroke="#8291a6" strokeWidth="1.4"/>
+        <path d="M43 11l3 3 6-6" stroke="#088364" strokeWidth="2" fill="none"/>
+      </g>}
       <use href={'#'+uid+'plant'} transform="translate(113 -8) scale(.72)"/>
       {['#8d9daf','#fff','#e7b984'].map((color,i)=><rect key={i} x={76+i*6} y={-28+i*2} width="6" height={22-i*2} fill={color}/>)}
     </g>
-    <g transform={`translate(99 ${182+(height-560)/2})`}>
+    {!manuscript && <g transform={`translate(99 ${182+(height-560)/2})`}>
       <circle r="22" cx="-2" cy="3" fill="#454951" opacity=".16" filter={paint('blur')}/>
       <circle r="21" stroke="#bcbec2" strokeWidth="2" fill="white"/>
       {Array.from({length:12},(_,i)=><path key={i} transform={`rotate(${30*i})`} d="M0-18v3" stroke="#6d7075" strokeWidth="1.5"/>)}
       <path d="M-9-7L0 0L11-8" stroke="#33373d" strokeWidth="2" strokeLinecap="round" fill="none"/>
       <path d="M0 0L4 13" stroke="#eb574b" strokeWidth="1.5"/>
-    </g>
+    </g>}
   </svg>
 }
 
-export function Desk({ uid, id, slot, mode }) {
+export function Desk({ uid, id, slot, mode, team=false }) {
   const paint = key => 'url(#' + uid + key + ')'
   const live = mode === 'live'
   const chief = id === 'chief'
-  const awake = chief || live
+  const awake = chief || live || (team && mode!=='wait')
   const color = scarves[id]
   return <svg viewBox="0 0 160 136" aria-hidden="true">
     <g transform="translate(80 0)">
@@ -132,7 +138,7 @@ export function Desk({ uid, id, slot, mode }) {
       <ellipse cy="45" rx="28" ry="4" fill="#283145" opacity=".13" filter={paint('blur')}/>
       <path d="M-4 38V44L-12 46H12L4 44V38" fill={paint('metal')}/>
       <rect x="-26" y="18" width="52" height="23" rx="1.7" fill="#888c91"/>
-      <rect x="-25" y="18" width="50" height="22" rx="1" fill={awake ? '#8abaff' : paint('standby')}/>
+      <rect x="-25" y="18" width="50" height="22" rx="1" fill={team && !live ? (awake?'#91abb3':'#566379') : awake ? '#8abaff' : paint('standby')}/>
       {awake && <g>
         <rect x="-10" y="20" width="19" height="18" rx="1" fill="#fff" opacity=".95"/>
         <path d="M-22 23H-13M-22 26H-15M12 25H22M12 28H20M12 31H22" stroke="#fff" opacity=".65"/>
@@ -147,8 +153,9 @@ export function Desk({ uid, id, slot, mode }) {
           <rect x="-7" y="-8" width="16" height="12" fill="#fff" stroke="#e3e3e3"/>
           <path d="M-5-5H6M-5-2H4" stroke="#c5c8cf"/>
         </g>}
-      {slot%3===1 ? <use href={'#'+uid+'cup'} transform="translate(42 50) scale(.78)"/> :
+      {slot%3===1 ? <g transform="translate(42 50) scale(.78)"><use className="gz-desk-cup" href={'#'+uid+'cup'}/></g> :
         <path d="M36 30H48L51 36V52H36Z" fill={paint('side')} stroke="#d9dbde" strokeWidth=".7"/>}
+      {team && live && <WorkTool id={id}/>}
       <g>
         <path d="M0 99V113M-22 116L0 111L22 116M-14 125L0 111L14 125" stroke={paint('metal')} strokeWidth="3.5" fill="none"/>
         {[-22,-14,14,22].map(x=><circle key={x} cx={x} cy={Math.abs(x)===22?117:126} r="2.2" fill="#63676e"/>)}
@@ -172,53 +179,24 @@ export function Desk({ uid, id, slot, mode }) {
   </svg>
 }
 export const deskWidth = 182
-function Mail({ slot, back, height }) {
-  const { x, y } = position(slot,height)
-  const origin = position(0,height).y+78
-  const route = [[309,origin], [415,origin], [415,y+78], [x,y+78]]
-  if (back) route.reverse()
-  const path = 'M' + route.join(' L')
-  return (
-    <g className="gz-office-mail" data-back={back}>
-      <path d={path} stroke="currentColor" strokeDasharray="4 6" strokeWidth="1.3" opacity=".48" fill="none" />
-      <g
-        className="gz-letter"
-        style={{
-          animationDuration: back ? '.94s' : '1.65s',
-          offsetPath: 'path("' + path + '")',
-          animationIterationCount: 1,
-        }}
-      >
-        <circle r="16" fill="currentColor" opacity=".23" />
-        <rect x="-11" y="-8" width="22" height="16" rx="3" stroke="currentColor" strokeWidth="2" fill="white" />
-        <path d="M-10 -6L0 1L10 -6" fill="none" stroke="currentColor" strokeWidth="2" />
-      </g>
-    </g>
-  )
-}
 
-export function Office({ departments, steps, phase, round, select, busyRole }) {
+export function Office({ departments, session, article, select, busyRole }) {
   const uid = React.useId().replace(/:/g, '')
-  const desks = departments.map(({id,name,members}) => {
-    const mode = departmentMode(members,steps,phase,busyRole)
-    const rows = members.map(([key])=>steps[key]).filter(Boolean)
-    const step = mode==='live' ? rows.find(row=>!row.ended && !row.failure)
-      : rows.filter(row=>row.ended).sort((a,b)=>b.ended-a.ended)[0]
-    return { id,name,mode,step,title:members.map(([,label])=>label).join('、') }
-  })
-  const occupants = [
-    { id:'chief', name:'阿 Q', mode:busyRole || phase==='running' ? 'live' : 'chief' },
-    ...desks,
-  ]
-  const { stage, pair, height } = useRoaming(occupants)
+  const occupants = officeDesks(departments,session,busyRole)
+  const batch = useHandoffs(session,occupants,departments)
+  const printing = Boolean(batch?.flights.some(f=>f.print))
+  const active = occupants.some(d=>d.mode==='live') || session.phase==='running'
+  const { stage, pair, height } = useRoaming(occupants,!active)
+  const paper = Boolean(session.phase)
   return (
     <div
-      ref={stage} className="gz-office"
+      ref={stage} className="gz-office gz-writing-room" data-working={active}
       style={{ aspectRatio: '640/560' }}
       role="group"
       aria-label="写作团队"
     >
-      <Room uid={uid} height={height} />
+      <Room uid={uid} height={height} manuscript={paper} printing={printing}/>
+      {paper && <Manuscript session={session} article={article} desks={occupants} printing={printing}/>}
       {Array.from({length:6}, (_,slot) => {
         const { x,y } = position(slot,height)
         const style = {
@@ -229,38 +207,22 @@ export function Office({ departments, steps, phase, round, select, busyRole }) {
         if (!desk) return <div className="gz-desk gz-vacant" key={slot} style={style} aria-hidden="true">
           <Desk uid={uid} slot={slot}/>
         </div>
-        const {id,name,mode,title} = desk
+        const {id,name,mode,title,action} = desk
         const away = pair.some(([seat])=>seat===slot)
-        const label = id==='chief' ? '阿 Q，跟随当前进度' : '进入'+name+'，'+labels[mode]
-        return <button type="button" className="gz-desk" key={id} data-mode={mode} title={title}
+        const label = id==='chief' ? '阿 Q，'+action+'，跟随当前进度' : '进入'+name+'，'+(action||labels[mode])
+        style['--ink']=deskTones[id]
+        return <button type="button" className="gz-desk" key={id} data-mode={mode} data-seat={id} data-away={away} title={title}
           aria-label={label} onClick={()=>select(id)} style={style}>
-          <Desk uid={uid} id={away ? null : id} slot={slot} mode={away ? 'wait' : mode}/>
+          <Desk team uid={uid} id={away ? null : id} slot={slot} mode={away ? 'wait' : mode}/>
           <span className={away ? 'gz-away' : undefined}>
             {name}
-            {id==='chief' ? <b>{mode==='chief'?'待命':'调度中'}{round != null && ' · V'+(round+1)}</b> :
-              mode!=='wait' && <i>{{done:'✓',halt:'!',return:'!',live:'工作中'}[mode]}</i>}
-            {id!=='chief' && <b aria-hidden="true">›</b>}
+            {action ? <b>{action}</b> : mode!=='wait' && <i>{mode==='done'?'✓':labels[mode]}</i>}
           </span>
         </button>
       })}
       {pair.map(([slot],index)=><Roamer key={slot} desk={occupants[slot]} index={index}
         color={scarves[occupants[slot].id]} select={select}/>)}
-      <svg className="gz-room gz-post" viewBox={'0 0 640 ' + height} aria-hidden="true">
-        {occupants.map(({ id, mode, step }, slot) => {
-          if (!step) return null
-          const back = !!step.ended
-          if (
-            mode !== 'live' &&
-            !(back && Date.now() - step.ended < 1100 && ['running', 'done', 'saving'].includes(phase))
-          )
-            return null
-          return (
-            <g key={id + step.started + mode} color={mode === 'return' ? '#e3711a' : back ? '#008871' : '#2269e6'}>
-              <Mail height={height} slot={slot} back={back} />
-            </g>
-          )
-        })}
-      </svg>
+      <Handoff batch={batch} height={height}/>
     </div>
   )
 }

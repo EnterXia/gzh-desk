@@ -9,7 +9,7 @@ const visits = [
   [[4,[348,503],[380,507]], [2,[414,326],[416,405],[450,507]]],
 ]
 
-export function useRoaming(occupants) {
+export function useRoaming(occupants,enabled=true) {
   const [trip, setTrip] = React.useState(null)
   const stage = React.useRef(null)
   const [height,setHeight] = React.useState(560)
@@ -20,7 +20,7 @@ export function useRoaming(occupants) {
     observer.observe(stage.current)
     return ()=>observer.disconnect()
   },[])
-  const available = occupants.map(({mode})=>mode==='wait'||mode==='done'?'1':'0').join('')
+  const available = occupants.map(({mode})=>enabled && (mode==='wait'||mode==='done')?'1':'0').join('')
   const free = React.useRef(available)
   const motion = React.useRef(null)
   React.useLayoutEffect(()=>{
